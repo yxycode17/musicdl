@@ -19,20 +19,18 @@ async function loadSources() {
   const wrap = $('#chips');
   wrap.innerHTML = '';
   sources.forEach(src => {
-    const chip = document.createElement('button');
-    chip.type = 'button';
-    chip.className = 'chip' + (src.default ? ' on' : '');
-    chip.dataset.id = src.id;
-    chip.innerHTML = `<span class="dot"></span>${src.label}`;
-    chip.onclick = () => {
-      chip.classList.toggle('on');
-      if (!document.querySelectorAll('.chip.on').length) chip.classList.add('on');
-    };
+    const chip = document.createElement('label');
+    chip.className = 'chip';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.value = src.id;
+    checkbox.checked = src.default;
+    chip.append(checkbox, src.label);
     wrap.appendChild(chip);
   });
 }
 function activeSources() {
-  return [...document.querySelectorAll('.chip.on')].map(c => c.dataset.id);
+  return [...document.querySelectorAll('#chips input:checked')].map(c => c.value);
 }
 
 /* ------------------------------------------------------------------ */
@@ -43,6 +41,8 @@ $('#searchForm').addEventListener('submit', (e) => { e.preventDefault(); runSear
 function runSearch() {
   const q = $('#searchInput').value.trim();
   if (!q) return;
+  const srcs = activeSources();
+  if (!srcs.length) { toast('请至少勾选一个音乐源'); return; }
   if (searchES) { searchES.close(); searchES = null; }
 
   tracks.clear(); queue = [];
@@ -51,7 +51,6 @@ function runSearch() {
   $('#resultsHead').hidden = false;
   $('#searchBtn').disabled = true;
 
-  const srcs = activeSources();
   const pending = new Set(srcs);
   let count = 0;
   let finished = false;
@@ -110,31 +109,32 @@ function setStatus(busy, text) {
 /* result rows                                                         */
 /* ------------------------------------------------------------------ */
 function addRow(t) {
-  const li = document.createElement('li');
+  const li = document.createElement('tr');
   li.className = 'row';
   li.dataset.token = t.token;
   const cover = t.cover_url
     ? `<img src="/api/cover/${t.token}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='grid'"><span class="ph" style="display:none">♪</span>`
     : `<span class="ph">♪</span>`;
   li.innerHTML = `
-    <div class="r-cover">
+    <td><div class="r-cover">
       ${cover}
       <span class="eq"><i></i><i></i><i></i></span>
-    </div>
-    <div class="r-title">
+    </div></td>
+    <td class="r-title">
       <div class="name">${esc(t.song_name)}</div>
-      <div class="artist">${esc(t.singers)}</div>
-    </div>
-    <div class="r-album">${esc(t.album) || '—'}</div>
-    <div class="r-dur">${esc(t.duration) || '—'}</div>
-    <div class="r-size ${t.lossless ? 'lossless' : ''}">${esc(t.file_size) || '—'}</div>
-    <div class="r-src"><span class="tag">${esc(t.source)}</span></div>
-    <div class="r-act">
+    </td>
+    <td class="r-artist">${esc(t.singers) || '—'}</td>
+    <td class="r-album">${esc(t.album) || '—'}</td>
+    <td class="r-dur">${esc(t.duration) || '—'}</td>
+    <td class="r-size ${t.lossless ? 'lossless' : ''}">${esc(t.file_size) || '—'}</td>
+    <td class="r-src"><span class="tag">${esc(t.source_label || t.source)}</span></td>
+    <td><div class="r-act">
       <button class="a-play" title="播放">${ICON_PLAY}</button>
-      <button class="a-dl" title="下载">${ICON_DL}</button>
-    </div>`;
+      <a class="a-dl" href="/api/download/${encodeURIComponent(t.token)}" download title="下载" aria-label="下载">${ICON_DL}</a>
+    </div></td>`;
   li.querySelector('.a-play').onclick = (e) => { e.stopPropagation(); play(t.token); };
-  li.querySelector('.a-dl').onclick = (e) => { e.stopPropagation(); startDownload(t.token, e.currentTarget); };
+  li.querySelector('.a-dl').onclick = (e) => e.stopPropagation();
+  li.querySelector('.a-dl').ondblclick = (e) => e.stopPropagation();
   li.ondblclick = () => play(t.token);
   $('#results').appendChild(li);
 }
@@ -342,85 +342,8 @@ $('#lyricsToggle').onclick = () => {
   const p = $('#lyricsPanel');
   p.classList.toggle('open');
   $('#lyricsToggle').classList.toggle('on', p.classList.contains('open'));
-  if (p.classList.contains('open')) $('#dlDrawer').classList.remove('open');
 };
 $('#lyricsClose').onclick = () => { $('#lyricsPanel').classList.remove('open'); $('#lyricsToggle').classList.remove('on'); };
-
-/* ------------------------------------------------------------------ */
-/* downloads                                                           */
-/* ------------------------------------------------------------------ */
-let dlCount = 0;
-const fab = document.createElement('button');
-fab.className = 'dl-fab'; fab.title = '下载列表';
-fab.innerHTML = `${ICON_DL}<span class="badge">0</span>`;
-fab.onclick = () => { $('#dlDrawer').classList.toggle('open'); $('#lyricsPanel').classList.remove('open'); };
-document.body.appendChild(fab);
-$('#dlClose').onclick = () => $('#dlDrawer').classList.remove('open');
-
-async function startDownload(token, btn) {
-  const t = tracks.get(token);
-  if (!t) return;
-  if (btn) btn.classList.add('busy');
-  try {
-    const res = await fetch('/api/download', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token })
-    }).then(r => r.json());
-    if (res.error) { toast(res.error); if (btn) btn.classList.remove('busy'); return; }
-    const item = addDlItem(t);
-    trackDownload(res.download_id, item, btn);
-  } catch {
-    toast('下载启动失败'); if (btn) btn.classList.remove('busy');
-  }
-}
-
-function addDlItem(t) {
-  const list = $('#dlList');
-  const empty = list.querySelector('.dl-empty'); if (empty) empty.remove();
-  const li = document.createElement('li');
-  li.className = 'dl-item';
-  li.innerHTML = `
-    <div class="dl-name">${esc(t.song_name)} · ${esc(t.singers)}</div>
-    <div class="dl-bar"><i></i></div>
-    <div class="dl-stat"><span class="prog">准备中…</span><span class="s"></span></div>`;
-  list.prepend(li);
-  dlCount++; fab.classList.add('has'); fab.querySelector('.badge').textContent = dlCount;
-  return li;
-}
-
-function trackDownload(id, item, btn) {
-  const es = new EventSource(`/api/download/${id}/progress`);
-  es.addEventListener('progress', (ev) => {
-    const d = JSON.parse(ev.data);
-    const bar = item.querySelector('.dl-bar i');
-    const prog = item.querySelector('.prog');
-    const s = item.querySelector('.s');
-    if (d.status === 'error') {
-      item.classList.add('error'); prog.textContent = '失败';
-      s.textContent = (d.message || '').slice(0, 24);
-      es.close(); if (btn) btn.classList.remove('busy'); return;
-    }
-    const total = d.total || 0, done = d.downloaded || 0;
-    const pct = total ? Math.min(100, done / total * 100) : 0;
-    bar.style.width = (total ? pct : 8) + '%';
-    prog.textContent = mb(done) + (total ? ' / ' + mb(total) : '');
-    if (d.status === 'downloading' && d.speed) s.textContent = mb(d.speed) + '/s';
-    if (d.status === 'done') {
-      item.classList.add('done');
-      bar.style.width = '100%';
-      prog.textContent = mb(d.total || done);
-      s.textContent = '完成';
-      const a = document.createElement('a');
-      a.className = 'dl-save'; a.href = `/api/file/${id}`; a.textContent = '↓ 保存到本地';
-      a.setAttribute('download', '');
-      item.appendChild(a);
-      es.close(); if (btn) btn.classList.remove('busy');
-      toast('下载完成：' + (d.name || ''));
-    }
-  });
-  es.onerror = () => { es.close(); if (btn) btn.classList.remove('busy'); };
-}
-function mb(b) { return (b / 1048576).toFixed(1) + 'MB'; }
 
 /* ------------------------------------------------------------------ */
 /* misc                                                                */

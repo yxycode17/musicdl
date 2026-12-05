@@ -13,13 +13,14 @@ Author:
     Built on top of CharlesPikachu/musicdl.
 '''
 import os
-import re
 import time
 import uuid
 import json
 import queue
 import threading
 import requests
+from urllib.parse import quote
+from pathvalidate import sanitize_filename
 from flask import Flask, request, Response, jsonify, send_from_directory, stream_with_context
 
 from musicdl import musicdl
@@ -30,8 +31,6 @@ from musicdl import musicdl
 # ---------------------------------------------------------------------------
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(HERE, 'static')
-DOWNLOAD_DIR = os.path.join(HERE, 'downloads')
-os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
 # All sources we expose. Only Migu is enabled by default (per requirement);
 # the others are one toggle away in the UI.
@@ -60,7 +59,8 @@ class ClientManager:
         self._mc = None
 
     def _build(self):
-        cfg = {s: {'search_size_per_source': SEARCH_SIZE_PER_SOURCE, 'disable_print': True}
+        cfg = {s: {'search_size_per_source': SEARCH_SIZE_PER_SOURCE, 'disable_print': True,
+                   'work_dir': os.path.join(os.environ.get('MUSICDL_DATA_DIR', HERE), 'musicdl_outputs')}
                for s in SUPPORTED_SOURCES}
         return musicdl.MusicClient(music_sources=list(SUPPORTED_SOURCES.keys()),
                                    init_music_clients_cfg=cfg)
@@ -218,7 +218,7 @@ def search_stream(keyword, sources):
 def _safe_search(client, keyword, url, bucket, progress):
     try:
         client._search(keyword=keyword, search_url=url, request_overrides={},
-                        song_infos=bucket, progress=progress, progress_id=0)
+                        song_infos=bucket, progress=progress)
     except Exception:
         pass
 
@@ -242,79 +242,6 @@ def _drain(buckets, cursors, source, seen, lock, emit):
             except Exception:
                 continue
     return emitted
-
-
-# ---------------------------------------------------------------------------
-# downloads: chunked, with live progress, using the musicdl-resolved URL
-# ---------------------------------------------------------------------------
-DOWNLOADS = {}
-DL_LOCK = threading.Lock()
-
-
-def _safe_name(name):
-    name = re.sub(r'[\\/:*?"<>|]', '_', name or 'track').strip()
-    return name[:120] or 'track'
-
-
-def run_download(download_id, token):
-    entry = REGISTRY.get(token)
-    if not entry:
-        _set_dl(download_id, status='error', message='曲目已过期，请重新搜索')
-        return
-    song = entry['song_info']
-    url = getattr(song, 'download_url', None)
-    if not isinstance(url, str) or not url.startswith('http'):
-        _set_dl(download_id, status='error', message='该曲目没有可用的下载地址')
-        return
-
-    source = entry['source']
-    sub = os.path.join(DOWNLOAD_DIR, SUPPORTED_SOURCES.get(source, {}).get('short', source))
-    os.makedirs(sub, exist_ok=True)
-    ext = (str(song.ext) or 'mp3').lstrip('.')
-    fname = f"{_safe_name(str(song.song_name))} - {_safe_name(str(song.singers))}.{ext}"
-    path = os.path.join(sub, fname)
-
-    try:
-        with requests.get(url, headers=entry['headers'], cookies=entry['cookies'],
-                          stream=True, timeout=(10, 30), verify=False) as resp:
-            resp.raise_for_status()
-            total = int(float(resp.headers.get('Content-Length', 0) or 0))
-            if total <= 0:
-                total = int(getattr(song, 'file_size_bytes', 0) or 0)
-            _set_dl(download_id, status='downloading', total=total, downloaded=0,
-                    name=fname, path=path)
-            done = 0
-            last = time.time()
-            last_bytes = 0
-            tmp = path + '.part'
-            with open(tmp, 'wb') as fp:
-                for chunk in resp.iter_content(chunk_size=256 * 1024):
-                    if not chunk:
-                        continue
-                    fp.write(chunk)
-                    done += len(chunk)
-                    now = time.time()
-                    if now - last >= 0.25:
-                        speed = (done - last_bytes) / (now - last)
-                        _set_dl(download_id, downloaded=done, total=total, speed=speed)
-                        last, last_bytes = now, done
-            os.replace(tmp, path)
-            _set_dl(download_id, status='done', downloaded=done,
-                    total=total or done, speed=0, name=fname, path=path)
-    except Exception as err:
-        _set_dl(download_id, status='error', message=str(err))
-
-
-def _set_dl(download_id, **fields):
-    with DL_LOCK:
-        rec = DOWNLOADS.setdefault(download_id, {})
-        rec.update(fields)
-        rec['updated'] = time.time()
-
-
-def _get_dl(download_id):
-    with DL_LOCK:
-        return dict(DOWNLOADS.get(download_id, {}))
 
 
 # ---------------------------------------------------------------------------
@@ -364,6 +291,7 @@ def api_search():
 
 
 @app.route('/api/stream/<token>')
+@app.route('/api/download/<token>')
 def api_stream(token):
     '''Proxy the upstream audio with Range support so <audio> can seek.'''
     entry = REGISTRY.get(token)
@@ -385,12 +313,21 @@ def api_stream(token):
     except Exception as err:
         return f'upstream error: {err}', 502
 
+    if up.status_code not in (200, 206):
+        status = up.status_code
+        up.close()
+        return '音频源暂时不可用，请重新搜索后重试', status
+
     ext = (str(song.ext) or 'mp3').lstrip('.').lower()
     resp_headers = {
         'Content-Type': RESULT_EXT_TO_MIME.get(ext, 'application/octet-stream'),
         'Accept-Ranges': 'bytes',
         'Cache-Control': 'no-cache',
     }
+    if request.path.startswith('/api/download/'):
+        filename = sanitize_filename(f'{song.song_name} - {song.singers}.{ext}') or 'track'
+        resp_headers['Content-Disposition'] = f"attachment; filename=track; filename*=UTF-8''{quote(filename, safe='')}"
+        resp_headers['Cache-Control'] = 'no-store'
     for h in ('Content-Length', 'Content-Range'):
         if h in up.headers:
             resp_headers[h] = up.headers[h]
@@ -434,49 +371,7 @@ def api_lyric(token):
     return jsonify({'lyric': getattr(entry['song_info'], 'lyric', '') or ''})
 
 
-@app.route('/api/download', methods=['POST'])
-def api_download():
-    data = request.get_json(force=True, silent=True) or {}
-    token = data.get('token')
-    entry = REGISTRY.get(token)
-    if not entry:
-        return jsonify({'error': '曲目已过期，请重新搜索'}), 404
-    download_id = uuid.uuid4().hex[:16]
-    _set_dl(download_id, status='starting', downloaded=0, total=0,
-            name=str(entry['song_info'].song_name))
-    threading.Thread(target=run_download, args=(download_id, token), daemon=True).start()
-    return jsonify({'download_id': download_id})
-
-
-@app.route('/api/download/<download_id>/progress')
-def api_download_progress(download_id):
-    @stream_with_context
-    def generate():
-        yield 'retry: 10000\n\n'
-        while True:
-            rec = _get_dl(download_id)
-            if not rec:
-                yield 'event: error\ndata: {"message":"unknown download"}\n\n'
-                return
-            yield f'event: progress\ndata: {json.dumps(rec, ensure_ascii=False)}\n\n'
-            if rec.get('status') in ('done', 'error'):
-                return
-            time.sleep(0.3)
-
-    return Response(generate(), mimetype='text/event-stream',
-                    headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
-
-
-@app.route('/api/file/<download_id>')
-def api_file(download_id):
-    rec = _get_dl(download_id)
-    if not rec or rec.get('status') != 'done' or not rec.get('path'):
-        return 'not ready', 404
-    path = rec['path']
-    return send_from_directory(os.path.dirname(path), os.path.basename(path), as_attachment=True)
-
-
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 5000))
     print(f'\n  🎵  Music player running at  http://127.0.0.1:{port}\n')
-    app.run(host='127.0.0.1', port=port, threaded=True, debug=False)
+    app.run(host=os.environ.get('HOST', '127.0.0.1'), port=port, threaded=True, debug=False)

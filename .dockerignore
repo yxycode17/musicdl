@@ -1,0 +1,17 @@
+*
+!Dockerfile
+!requirements.txt
+!requirements-web.lock
+!setup.py
+!README.md
+!LICENSE
+!musicdl/
+!musicdl/**
+!examples/
+!examples/claudeai-modern-web-music-player/
+!examples/claudeai-modern-web-music-player/**
+**/__pycache__
+**/*.pyc
+**/*.log
+**/downloads
+**/musicdl_outputs

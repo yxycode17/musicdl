@@ -1,0 +1,13 @@
+services:
+  musicdl:
+    image: yxy2099/musicdl:latest
+    platform: linux/amd64
+    user: "${MUSICDL_UID:-10001}:${MUSICDL_GID:-10001}"
+    ports:
+      - "${MUSICDL_PORT:-8088}:5000"
+    volumes:
+      - "${MUSICDL_DATA_PATH:-musicdl-data}:/data"
+    restart: unless-stopped
+
+volumes:
+  musicdl-data:

@@ -31,22 +31,25 @@
 </header>
 
 <div class="sourcebar">
-  <span class="sourcebar-label">音乐源</span>
+  <span class="sourcebar-label">音乐源（可多选，改选后请重新搜索）</span>
   <div class="chips" id="chips"></div>
   <span class="sourcebar-hint" id="searchStatus"></span>
 </div>
 
 <main class="results-wrap">
-  <div class="results-head" id="resultsHead" hidden>
-    <span class="col col-cover"></span>
-    <span class="col col-title">曲目</span>
-    <span class="col col-album">专辑</span>
-    <span class="col col-dur">时长</span>
-    <span class="col col-size">大小</span>
-    <span class="col col-src">来源</span>
-    <span class="col col-act"></span>
-  </div>
-  <ul class="results" id="results"></ul>
+  <table class="results-table" id="resultsHead" aria-label="音乐搜索结果" hidden>
+    <thead><tr>
+      <th scope="col">封面</th>
+      <th scope="col">曲目</th>
+      <th scope="col">歌手</th>
+      <th scope="col">专辑</th>
+      <th scope="col">时长</th>
+      <th scope="col">大小</th>
+      <th scope="col">来源</th>
+      <th scope="col">操作</th>
+    </tr></thead>
+    <tbody id="results"></tbody>
+  </table>
 
   <div class="placeholder" id="placeholder">
     <div class="placeholder-viz">
@@ -64,15 +67,6 @@
     <button id="lyricsClose" aria-label="关闭歌词">✕</button>
   </div>
   <div class="lyrics-scroll" id="lyricsScroll"></div>
-</aside>
-
-<!-- Downloads drawer -->
-<aside class="dl-drawer" id="dlDrawer">
-  <div class="dl-head">
-    <span>下载</span>
-    <button id="dlClose" aria-label="关闭下载面板">✕</button>
-  </div>
-  <ul class="dl-list" id="dlList"></ul>
 </aside>
 
 <!-- Now playing bar -->
