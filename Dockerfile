@@ -19,6 +19,7 @@ COPY musicdl ./musicdl
 RUN pip install --no-cache-dir --no-deps --no-build-isolation .
 COPY examples/claudeai-modern-web-music-player /app/web
 RUN python /app/web/check_local.py \
+    && python /app/web/check_albums.py \
     && useradd --uid 10001 --user-group --no-create-home musicdl \
     && mkdir -p /data \
     && chown -R musicdl:musicdl /app /data

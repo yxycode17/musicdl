@@ -1,13 +1,13 @@
 # Linux amd64 镜像
 
-镜像名称：`yxy2099/musicdl:v1.0` 和 `yxy2099/musicdl:latest`，两个标签指向同一镜像。包含当前网页版修改、Python 3.13、锁定版本的 Python 依赖、Node.js 和 FFmpeg。
+镜像名称：`yxy2099/musicdl:v2.0` 和 `yxy2099/musicdl:latest`，两个标签指向同一镜像。包含当前网页版修改、Python 3.13、锁定版本的 Python 依赖、Node.js 和 FFmpeg。
 
 ## 构建
 
 在项目根目录执行，Apple 芯片 Mac 同样适用：
 
 ```sh
-docker buildx build --platform linux/amd64 --load -t yxy2099/musicdl:v1.0 -t yxy2099/musicdl:latest .
+docker buildx build --platform linux/amd64 --load -t yxy2099/musicdl:v2.0 -t yxy2099/musicdl:latest .
 ```
 
 若依赖下载较慢，可追加 `--build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple --build-arg DEBIAN_MIRROR=mirrors.tuna.tsinghua.edu.cn`。
@@ -32,7 +32,7 @@ docker run -d --name musicdl --restart unless-stopped -p 9000:5000 yxy2099/music
 
 在 DS224+ 上，可在 Container Manager 的“项目”中导入 `compose.yaml`。先通过镜像导入功能加载 `musicdl-linux-amd64.tar`，再启动项目，无需在 NAS 上重新安装 Python 或构建依赖。网页没有账号认证，仅用于可信局域网。
 
-音乐源为复选框，搜索结果为标准表格。点击下载由浏览器管理，后端只流式转发，不保存音乐到容器目录。
+网页分为音乐和有声两个独立分类，平台使用复选框，搜索结果为对应分类的标准表格。有声专辑可进入详情页列出单集，在详情页勾选或全选后下载 ZIP；搜索结果不提供批量下载。单条下载返回原音频。下载由浏览器管理，后端只流式转发，不保存音频或 ZIP 到容器目录。源码更新后需重新构建镜像，已有 v1.0 镜像不会自动包含后续修改。
 
 ## 自定义数据目录
 
@@ -56,20 +56,20 @@ MUSICDL_GID=10001
 ## 导出到其他机器
 
 ```sh
-docker save -o musicdl-linux-amd64.tar yxy2099/musicdl:v1.0 yxy2099/musicdl:latest
+docker save -o musicdl-linux-amd64.tar yxy2099/musicdl:v2.0 yxy2099/musicdl:latest
 ```
 
 在目标 Linux amd64 机器执行 `docker load -i musicdl-linux-amd64.tar`，再使用上述 Compose 配置启动。
 
-构建过程会运行 `check_local.py`，检查搜索兼容性和浏览器流式下载。依赖锁文件为 `requirements-web.lock`。
+构建过程会运行 `check_local.py` 和 `check_albums.py`，检查搜索兼容性、专辑目录和浏览器流式下载。依赖锁文件为 `requirements-web.lock`。
 
 ## Docker Hub
 
-拉取固定版本：`docker pull yxy2099/musicdl:v1.0`；拉取最新版本：`docker pull yxy2099/musicdl:latest`。
+拉取固定版本：`docker pull yxy2099/musicdl:v2.0`；拉取最新版本：`docker pull yxy2099/musicdl:latest`。
 
 发布命令：
 
 ```sh
-docker push yxy2099/musicdl:v1.0
+docker push yxy2099/musicdl:v2.0
 docker push yxy2099/musicdl:latest
 ```

@@ -1,17 +1,18 @@
-"""验证网页路由及四个音乐源的搜索调用兼容性，不访问外网。"""
+"""验证网页分类、搜索调用、单集展开与流式下载，不访问外网。"""
 import inspect
+import threading
+import io
+import zipfile
 from unittest.mock import Mock, patch
 from types import SimpleNamespace
 from urllib.parse import unquote
 
 import app
-from musicdl.modules.sources.migu import MiguMusicClient
-from musicdl.modules.sources.netease import NeteaseMusicClient
-from musicdl.modules.sources.kuwo import KuwoMusicClient
-from musicdl.modules.sources.qq import QQMusicClient
+from musicdl.modules.sources import MusicClientBuilder
 
 
-for cls in (MiguMusicClient, NeteaseMusicClient, KuwoMusicClient, QQMusicClient):
+for source in app.SOURCE_ORDER:
+    cls = MusicClientBuilder.REGISTERED_MODULES[source]
     signature = inspect.signature(cls._search)
     received = []
 
@@ -24,8 +25,31 @@ for cls in (MiguMusicClient, NeteaseMusicClient, KuwoMusicClient, QQMusicClient)
 
 with app.app.test_client() as client:
     assert client.get('/').status_code == 200
-    assert len(client.get('/api/sources').json) == 4
+    sources = client.get('/api/sources').json
+    assert len(sources) == 11
+    assert [s['id'] for s in sources if s['default'] and s['group'] == 'music'] == ['KuwoMusicClient', 'QQMusicClient']
+    assert [s['id'] for s in sources if s['group'] == 'audio'] == ['XimalayaMusicClient', 'LizhiMusicClient', 'QingtingMusicClient', 'LRTSMusicClient', 'ITunesMusicClient']
+    assert all(s['default'] for s in sources if s['group'] == 'audio')
     assert client.get('/api/search?q=').status_code == 400
+    with patch.object(app, 'search_stream', return_value=iter(())) as search:
+        client.get('/api/search?q=test').get_data()
+        search.assert_called_once_with('test', ['KuwoMusicClient', 'QQMusicClient'])
+    with patch.object(app, 'search_stream', return_value=iter(())) as search:
+        client.get('/api/search?q=test&sources=ITunesMusicClient').get_data()
+        search.assert_called_once_with('test', ['ITunesMusicClient'])
+
+# 专辑必须展开为单集；同源重复单集去重，不同平台的相同 ID 不能互相覆盖。
+episodes = [SimpleNamespace(identifier=str(i)) for i in range(2)]
+buckets = [[SimpleNamespace(episodes=episodes), episodes[0]]]
+seen, events = set(), []
+with patch.object(app.REGISTRY, 'add', return_value='token') as add, \
+        patch.object(app, '_track_payload', side_effect=lambda track, token: track.identifier):
+    cursors = [0]
+    assert app._drain(buckets, cursors, 'ITunesMusicClient', seen, threading.Lock(), lambda *e: events.append(e)) == 2
+    assert app._drain(buckets, cursors, 'ITunesMusicClient', seen, threading.Lock(), lambda *e: events.append(e)) == 0
+    assert app._drain([[episodes[0]]], [0], 'LizhiMusicClient', seen, threading.Lock(), lambda *e: events.append(e)) == 1
+    assert add.call_count == 3
+    assert events == [('result', '0'), ('result', '1'), ('result', '0')]
 
 # 浏览器下载与播放共用流式代理，验证中文文件名、Range 和无磁盘写入。
 entry = {'song_info': SimpleNamespace(download_url='https://example.com/song',
@@ -54,3 +78,56 @@ with app.app.test_client() as client, patch.object(app.REGISTRY, 'get', return_v
     get.return_value.close.assert_called_once()
 
 print('网页路由、搜索兼容性和浏览器流式下载检查通过')
+
+# ZIP 使用真实解包校验；禁止任何文件落盘，覆盖重复名称、上游失败和半途断开。
+entry['source'] = 'ITunesMusicClient'
+entry['album_token'] = 'album1'
+def broken_audio():
+    yield b'partial'
+    raise app.requests.ConnectionError('test')
+
+with app.app.test_client() as client, patch.object(app.REGISTRY, 'get', return_value=entry), \
+        patch.object(app.requests, 'get') as get, patch('builtins.open', side_effect=AssertionError('禁止落盘')):
+    first = Mock(status_code=200)
+    first.iter_content.return_value = iter([b'abc', b'def'])
+    failed = Mock(status_code=403)
+    partial = Mock(status_code=200)
+    partial.iter_content.return_value = broken_audio()
+    get.side_effect = [first, failed, partial]
+    batch_id = 'a' * 32
+    response = client.post('/api/download-batch', data={'tokens': ['a', 'a', 'b', 'c'], 'batch_id': batch_id})
+    assert response.status_code == 200 and response.mimetype == 'application/zip'
+    with zipfile.ZipFile(io.BytesIO(response.data)) as archive:
+        assert archive.testzip() is None
+        names = archive.namelist()
+        assert len(names) == 3 and names[0].startswith('001 - ')
+        assert archive.read(names[0]) == b'abcdef'
+        assert archive.read(names[1]) == b'partial'
+        errors = archive.read('下载失败清单.txt').decode('utf-8')
+        assert '002 - ' in errors and '003 - ' in errors and '不完整' in errors
+    for upstream in (first, failed, partial):
+        upstream.close.assert_called_once()
+    assert get.call_count == 3
+    state = client.get(f'/api/download-batch/{batch_id}/progress').json
+    assert state['state'] == 'done' and state['processed'] == 3 and state['failed'] == 2
+    assert state['received'] == 13
+    assert client.get('/api/download-batch/missing/progress').status_code == 404
+    assert client.post('/api/download-batch', data={'tokens': ['a'], 'batch_id': 'bad'}).status_code == 400
+    assert client.post('/api/download-batch', data={'tokens': ['a'], 'batch_id': batch_id}).status_code == 409
+    assert client.post('/api/download-batch').status_code == 400
+    assert client.post('/api/download-batch', data={'tokens': [str(i) for i in range(501)]}).status_code == 400
+    entry['source'] = 'QQMusicClient'
+    assert client.post('/api/download-batch', data={'tokens': ['a']}).status_code == 400
+with app.app.test_client() as client, patch.object(app.REGISTRY, 'get', return_value=None):
+    assert client.post('/api/download-batch', data={'tokens': ['expired']}).status_code == 404
+
+# 首块在音频读取前输出，取消下载会关闭上游连接。
+upstream = Mock(status_code=200)
+upstream.iter_content.return_value = iter([b'chunk'])
+with patch.object(app.requests, 'get', return_value=upstream):
+    stream = app.stream_audio_zip([entry])
+    assert next(stream).startswith(b'PK')
+    upstream.iter_content.assert_not_called()
+    stream.close()
+    upstream.close.assert_called_once()
+print('ZIP 流式下载、失败清单、请求校验及取消清理检查通过')

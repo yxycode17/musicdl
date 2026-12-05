@@ -19,11 +19,14 @@ import json
 import queue
 import threading
 import requests
+import io
+import zipfile
 from urllib.parse import quote
 from pathvalidate import sanitize_filename
 from flask import Flask, request, Response, jsonify, send_from_directory, stream_with_context
 
 from musicdl import musicdl
+from albums import album_search_client, list_episodes, resolve_episode, parent_album
 
 
 # ---------------------------------------------------------------------------
@@ -32,15 +35,21 @@ from musicdl import musicdl
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(HERE, 'static')
 
-# All sources we expose. Only Migu is enabled by default (per requirement);
-# the others are one toggle away in the UI.
+# Kuwo and QQ are enabled by default; other sources can be selected in the UI.
 SUPPORTED_SOURCES = {
-    'MiguMusicClient':    {'label': '咪咕音乐', 'short': 'Migu',    'default': True},
+    'MiguMusicClient':    {'label': '咪咕音乐', 'short': 'Migu',    'default': False},
     'NeteaseMusicClient': {'label': '网易云音乐', 'short': 'Netease', 'default': False},
-    'KuwoMusicClient':    {'label': '酷我音乐', 'short': 'Kuwo',    'default': False},
-    'QQMusicClient':      {'label': 'QQ音乐',   'short': 'QQ',      'default': False},
+    'KuwoMusicClient':    {'label': '酷我音乐', 'short': 'Kuwo',    'default': True},
+    'QQMusicClient':      {'label': 'QQ音乐',   'short': 'QQ',      'default': True},
+    'KugouMusicClient':   {'label': '酷狗音乐', 'short': 'Kugou', 'default': False},
+    'SodaMusicClient':    {'label': '汽水音乐', 'short': 'Soda', 'default': False},
+    'XimalayaMusicClient': {'label': '喜马拉雅', 'short': 'Ximalaya', 'default': True, 'group': 'audio'},
+    'LizhiMusicClient':   {'label': '荔枝', 'short': 'Lizhi', 'default': True, 'group': 'audio'},
+    'QingtingMusicClient': {'label': '蜻蜓 FM', 'short': 'Qingting', 'default': True, 'group': 'audio'},
+    'LRTSMusicClient':    {'label': '懒人听书', 'short': 'LRTS', 'default': True, 'group': 'audio'},
+    'ITunesMusicClient':  {'label': 'iTunes 播客', 'short': 'ITunes', 'default': True, 'group': 'audio'},
 }
-SOURCE_ORDER = ['MiguMusicClient', 'NeteaseMusicClient', 'KuwoMusicClient', 'QQMusicClient']
+SOURCE_ORDER = list(SUPPORTED_SOURCES)
 
 SEARCH_SIZE_PER_SOURCE = 8       # how many tracks to try to resolve per source
 PER_SOURCE_TIMEOUT = 35          # seconds before a hanging source is abandoned
@@ -96,6 +105,7 @@ class TrackRegistry:
                 'source': source,
                 'headers': headers,
                 'cookies': cookies,
+                'lock': threading.Lock(),
             }
         return token
 
@@ -105,6 +115,20 @@ class TrackRegistry:
 
 
 REGISTRY = TrackRegistry()
+
+
+def resolved_entry(entry):
+    if hasattr(entry['song_info'], 'web_episode'):
+        with entry['lock']:
+            if not entry.get('resolved'):
+                old = entry['song_info']
+                song = resolve_episode(MANAGER.client(entry['source']), old)
+                song.song_name, song.singers, song.album = old.song_name, old.singers, old.album
+                entry['song_info'] = song
+                entry['headers'].update(song.default_download_headers or {})
+                entry['cookies'].update(song.default_download_cookies or {})
+                entry['resolved'] = True
+    return entry
 
 
 class _NullProgress:
@@ -123,6 +147,8 @@ def _track_payload(song_info, token):
     ext = s(song_info.ext).lower().lstrip('.')
     return {
         'token': token,
+        'kind': 'album' if hasattr(song_info, 'web_album') else 'track',
+        'album_token': token if hasattr(song_info, 'web_album') else None,
         'source': SUPPORTED_SOURCES.get(s(song_info.source), {}).get('short', s(song_info.source)),
         'source_label': SUPPORTED_SOURCES.get(s(song_info.source), {}).get('label', s(song_info.source)),
         'song_name': s(song_info.song_name) or '未知曲目',
@@ -217,6 +243,8 @@ def search_stream(keyword, sources):
 
 def _safe_search(client, keyword, url, bucket, progress):
     try:
+        if isinstance(getattr(client, 'source', None), str) and SUPPORTED_SOURCES.get(client.source, {}).get('group') == 'audio':
+            client = album_search_client(client)
         client._search(keyword=keyword, search_url=url, request_overrides={},
                         song_infos=bucket, progress=progress)
     except Exception:
@@ -230,17 +258,22 @@ def _drain(buckets, cursors, source, seen, lock, emit):
         while cursors[i] < len(bucket):
             song_info = bucket[cursors[i]]
             cursors[i] += 1
-            try:
-                ident = str(getattr(song_info, 'identifier', None))
-                with lock:
-                    if ident in seen:
-                        continue
-                    seen.add(ident)
-                token = REGISTRY.add(song_info, source)
-                emit('result', _track_payload(song_info, token))
-                emitted += 1
-            except Exception:
-                continue
+            for track in getattr(song_info, 'episodes', None) or [song_info]:
+                try:
+                    ident = (source, 'album' if hasattr(track, 'web_album') else 'track', str(track.identifier))
+                    with lock:
+                        if ident in seen:
+                            continue
+                        seen.add(ident)
+                    token = REGISTRY.add(track, source)
+                    payload = _track_payload(track, token)
+                    parent = parent_album(track) if not hasattr(track, 'web_album') else None
+                    if parent:
+                        payload['album_token'] = REGISTRY.add(parent, source)
+                    emit('result', payload)
+                    emitted += 1
+                except Exception:
+                    continue
     return emitted
 
 
@@ -265,7 +298,8 @@ def static_files(fname):
 def api_sources():
     return jsonify([
         {'id': sid, 'label': SUPPORTED_SOURCES[sid]['label'],
-         'short': SUPPORTED_SOURCES[sid]['short'], 'default': SUPPORTED_SOURCES[sid]['default']}
+         'short': SUPPORTED_SOURCES[sid]['short'], 'default': SUPPORTED_SOURCES[sid]['default'],
+         'group': SUPPORTED_SOURCES[sid].get('group', 'music')}
         for sid in SOURCE_ORDER
     ])
 
@@ -276,7 +310,8 @@ def api_search():
     raw_sources = (request.args.get('sources') or '').strip()
     sources = [s for s in raw_sources.split(',') if s in SUPPORTED_SOURCES]
     if not sources:
-        sources = [s for s in SOURCE_ORDER if SUPPORTED_SOURCES[s]['default']]
+        sources = [s for s in SOURCE_ORDER if SUPPORTED_SOURCES[s]['default']
+                   and SUPPORTED_SOURCES[s].get('group', 'music') == 'music']
     if not keyword:
         return jsonify({'error': '请输入搜索关键词'}), 400
 
@@ -297,6 +332,10 @@ def api_stream(token):
     entry = REGISTRY.get(token)
     if not entry:
         return 'expired', 404
+    try:
+        entry = resolved_entry(entry)
+    except Exception:
+        return '单集暂不可用，请稍后重试或检查账号权限', 502
     song = entry['song_info']
     url = getattr(song, 'download_url', None)
     if not isinstance(url, str) or not url.startswith('http'):
@@ -342,6 +381,150 @@ def api_stream(token):
 
     return Response(stream_with_context(generate()), status=up.status_code,
                     headers=resp_headers)
+
+
+class _ZipStream(io.RawIOBase):
+    """不可寻址的 ZIP 输出缓冲，每个音频块写入后立即排空。"""
+    def __init__(self):
+        super().__init__()
+        self.chunks = []
+
+    def write(self, data):
+        self.chunks.append(data)
+        return len(data)
+
+    def drain(self):
+        data = b''.join(self.chunks)
+        self.chunks.clear()
+        return data
+
+
+BATCH_PROGRESS = {}
+BATCH_LOCK = threading.Lock()
+
+
+@app.route('/api/album/<token>')
+def api_album(token):
+    entry = REGISTRY.get(token)
+    if not entry or not hasattr(entry['song_info'], 'web_album'):
+        return jsonify({'error': '专辑已过期或不支持打开，请重新搜索'}), 404
+    try:
+        with entry['lock']:
+            if 'album_payload' not in entry or request.args.get('refresh') == '1':
+                episodes, note = list_episodes(MANAGER.client(entry['source']), entry['song_info'])
+                tracks = []
+                for episode in episodes:
+                    episode_token = REGISTRY.add(episode, entry['source'])
+                    REGISTRY.get(episode_token)['album_token'] = token
+                    tracks.append(_track_payload(episode, episode_token))
+                entry['album_payload'] = {'album': _track_payload(entry['song_info'], token), 'tracks': tracks, 'note': note}
+            return jsonify(entry['album_payload'])
+    except Exception:
+        app.logger.exception('专辑目录获取失败')
+        return jsonify({'error': '专辑目录读取失败，请稍后重试；平台可能限制访问'}), 502
+
+
+def _update_batch(batch_id, **fields):
+    if batch_id is not None:
+        with BATCH_LOCK:
+            if batch_id in BATCH_PROGRESS:
+                BATCH_PROGRESS[batch_id].update(fields, updated=time.time())
+
+
+def stream_audio_zip(entries, batch_id=None):
+    output, errors = _ZipStream(), []
+    received = 0
+    with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
+        for index, entry in enumerate(entries, 1):
+            song = entry['song_info']
+            filename = sanitize_filename(f'{song.song_name} - {song.singers}.{song.ext or "audio"}', platform='universal') or 'audio'
+            filename = f'{index:03d} - {filename}'
+            _update_batch(batch_id, current=f'{index:03d} - {song.song_name}')
+            upstream = None
+            try:
+                entry = resolved_entry(entry)
+                song = entry['song_info']
+                filename = f'{index:03d} - ' + (sanitize_filename(f'{song.song_name} - {song.singers}.{song.ext}', platform='universal') or 'audio')
+                _update_batch(batch_id, current=filename)
+                url = getattr(song, 'download_url', None)
+                if not isinstance(url, str) or not url.startswith(('https://', 'http://')):
+                    raise ValueError('无音频地址')
+                headers = {k: v for k, v in entry['headers'].items() if k.lower() != 'range'}
+                upstream = requests.get(url, headers=headers, cookies=entry['cookies'], stream=True,
+                                        timeout=(10, 30), verify=False)
+                if upstream.status_code != 200:
+                    raise ValueError(f'HTTP {upstream.status_code}')
+                with archive.open(filename, 'w', force_zip64=True) as target:
+                    yield output.drain()
+                    for chunk in upstream.iter_content(chunk_size=64 * 1024):
+                        if chunk:
+                            target.write(chunk)
+                            received += len(chunk)
+                            _update_batch(batch_id, received=received)
+                            yield output.drain()
+            except Exception as err:
+                errors.append(f'{filename}：{type(err).__name__}；若存在同名音频文件，它可能不完整，请重新下载。')
+            finally:
+                if upstream is not None:
+                    upstream.close()
+            yield output.drain()
+            _update_batch(batch_id, processed=index, failed=len(errors))
+        if errors:
+            archive.writestr('下载失败清单.txt', '\n'.join(errors).encode('utf-8'))
+    yield output.drain()
+
+
+@app.route('/api/download-batch', methods=['POST'])
+def api_download_batch():
+    if request.content_length and request.content_length > 64 * 1024:
+        return '请求过大，请减少选择的单集', 413
+    tokens = list(dict.fromkeys(request.form.getlist('tokens')))
+    if not 1 <= len(tokens) <= 500:
+        return '请选择 1 至 500 个单集', 400
+    entries = [REGISTRY.get(token) for token in tokens]
+    if any(entry is None for entry in entries):
+        return '部分结果已过期，请重新搜索后下载', 404
+    if any(SUPPORTED_SOURCES.get(entry['source'], {}).get('group') != 'audio' for entry in entries):
+        return '批量下载仅支持有声单集', 400
+    album_tokens = {entry.get('album_token') for entry in entries}
+    if len(album_tokens) != 1 or None in album_tokens:
+        return '请进入同一个有声专辑后选择单集下载', 400
+    batch_id = request.form.get('batch_id') or uuid.uuid4().hex
+    if len(batch_id) != 32 or any(c not in '0123456789abcdef' for c in batch_id):
+        return '无效的下载任务标识', 400
+    with BATCH_LOCK:
+        expired = [key for key, value in BATCH_PROGRESS.items() if time.time() - value['updated'] > 3600]
+        for key in expired:
+            del BATCH_PROGRESS[key]
+        if batch_id in BATCH_PROGRESS:
+            return '下载任务已存在', 409
+        if len(BATCH_PROGRESS) >= 128:
+            return '下载任务过多，请稍后再试', 429
+        BATCH_PROGRESS[batch_id] = dict(state='running', total=len(entries), processed=0, failed=0,
+                                        received=0, current='', updated=time.time())
+
+    def generate():
+        try:
+            yield from stream_audio_zip(entries, batch_id)
+            _update_batch(batch_id, state='done', current='')
+        except GeneratorExit:
+            _update_batch(batch_id, state='cancelled')
+            raise
+        except Exception:
+            _update_batch(batch_id, state='error')
+            raise
+
+    return Response(stream_with_context(generate()), mimetype='application/zip', headers={
+        'Content-Disposition': "attachment; filename=audio.zip; filename*=UTF-8''" + quote('有声单集.zip'),
+        'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no',
+    })
+
+
+@app.route('/api/download-batch/<batch_id>/progress')
+def api_batch_progress(batch_id):
+    with BATCH_LOCK:
+        state = dict(BATCH_PROGRESS.get(batch_id) or {})
+    return jsonify(state), 200 if state else 404, {'Cache-Control': 'no-store'}
 
 
 @app.route('/api/cover/<token>')
