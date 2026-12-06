@@ -3,6 +3,7 @@ import inspect
 import threading
 import io
 import zipfile
+from bs4 import BeautifulSoup
 from unittest.mock import Mock, patch
 from types import SimpleNamespace
 from urllib.parse import unquote
@@ -24,7 +25,21 @@ for source in app.SOURCE_ORDER:
     assert received, f'{cls.__name__} 搜索参数不兼容'
 
 with app.app.test_client() as client:
-    assert client.get('/').status_code == 200
+    page = client.get('/')
+    assert page.status_code == 200
+    # ZIP 提交到已有隐藏框架，避免打开空白标签页或离开当前专辑。
+    html = BeautifulSoup(page.data, 'html.parser')
+    assert len(html.find_all('main')) == 1
+    assert html.find('nav', attrs={'aria-label': '页面快速跳转'})
+    for link in html.select('.skip-link'):
+        assert html.find(id=link['href'][1:]) is not None
+    for landmark_id in ('sourceFilters', 'player', 'batchPanel'):
+        region = html.find('section', id=landmark_id)
+        assert region and region.get('aria-label')
+    batch_form = html.find('form', id='batchForm')
+    target = batch_form['target']
+    assert not target.startswith('_') and 'noopener' not in batch_form.get('rel', [])
+    assert html.find('iframe', attrs={'name': target}).has_attr('hidden')
     sources = client.get('/api/sources').json
     assert len(sources) == 11
     assert [s['id'] for s in sources if s['default'] and s['group'] == 'music'] == ['KuwoMusicClient', 'QQMusicClient']
@@ -82,6 +97,7 @@ print('网页路由、搜索兼容性和浏览器流式下载检查通过')
 # ZIP 使用真实解包校验；禁止任何文件落盘，覆盖重复名称、上游失败和半途断开。
 entry['source'] = 'ITunesMusicClient'
 entry['album_token'] = 'album1'
+entry['song_info'].album = '三国演义：全集/选集'
 def broken_audio():
     yield b'partial'
     raise app.requests.ConnectionError('test')
@@ -95,10 +111,14 @@ with app.app.test_client() as client, patch.object(app.REGISTRY, 'get', return_v
     partial.iter_content.return_value = broken_audio()
     get.side_effect = [first, failed, partial]
     batch_id = 'a' * 32
-    response = client.post('/api/download-batch', data={'tokens': ['a', 'a', 'b', 'c'], 'batch_id': batch_id})
+    with patch.object(app.time, 'localtime', return_value=(2026, 12, 6, 14, 30, 22, 6, 340, -1)):
+        response = client.post('/api/download-batch', data={'tokens': ['a', 'a', 'b', 'c'], 'batch_id': batch_id})
+        zip_data = response.data
     assert response.status_code == 200 and response.mimetype == 'application/zip'
-    with zipfile.ZipFile(io.BytesIO(response.data)) as archive:
+    assert unquote(response.headers['Content-Disposition']).endswith("filename*=UTF-8''三国演义：全集选集.zip")
+    with zipfile.ZipFile(io.BytesIO(zip_data)) as archive:
         assert archive.testzip() is None
+        assert all(info.date_time == (2026, 12, 6, 14, 30, 22) for info in archive.infolist())
         names = archive.namelist()
         assert len(names) == 3 and names[0].startswith('001 - ')
         assert archive.read(names[0]) == b'abcdef'

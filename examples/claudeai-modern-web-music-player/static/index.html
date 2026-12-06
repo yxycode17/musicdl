@@ -10,7 +10,12 @@
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<a class="skip-link" href="#mainContent">跳到搜索结果</a>
+<nav class="skip-nav" aria-label="页面快速跳转">
+  <a class="skip-link" href="#searchInput">跳到搜索</a>
+  <a class="skip-link" href="#sourceFilters">跳到分类和平台筛选</a>
+  <a class="skip-link" href="#mainContent">跳到搜索结果或专辑单集</a>
+  <a class="skip-link" href="#player">跳到播放器</a>
+</nav>
 <div class="grain" aria-hidden="true"></div>
 
 <header class="topbar">
@@ -32,7 +37,7 @@
   </form>
 </header>
 
-<div class="sourcebar">
+<section class="sourcebar" id="sourceFilters" aria-label="分类和平台筛选" tabindex="-1">
   <fieldset class="categories" id="categories">
     <legend>搜索分类</legend>
     <label><input type="radio" name="category" value="music" checked> 音乐</label>
@@ -44,9 +49,9 @@
     <div class="chips" id="audioSources" role="group" aria-label="有声与电台" hidden></div>
   </div>
   <span class="sourcebar-hint" id="searchStatus" role="status" aria-atomic="true"></span>
-</div>
+</section>
 
-<main class="results-wrap" id="mainContent" tabindex="-1" aria-label="搜索结果">
+<main class="results-wrap" id="mainContent" tabindex="-1" aria-label="搜索结果或专辑单集">
   <section id="albumView" aria-labelledby="albumTitle" hidden>
     <a href="#" id="backToSearch">返回搜索结果</a>
     <h2 id="albumTitle" tabindex="-1">专辑详情</h2>
@@ -54,13 +59,14 @@
     <button id="refreshAlbum" type="button">重新读取目录</button>
   </section>
   <div id="batchBar" class="batch-bar" hidden>
-    <form id="batchForm" method="post" action="/api/download-batch" target="_blank" rel="noopener">
+    <form id="batchForm" method="post" action="/api/download-batch" target="batchDownload">
       <input id="batchId" type="hidden" name="batch_id">
       <button id="downloadSelected" type="submit" disabled>下载所选 ZIP（0）</button>
     </form>
     <span>最多选择 500 集，打包成一个 ZIP；进度在浏览器下载列表查看。若有失败，请查看包内失败清单。</span>
     <span id="batchStatus" role="status"></span>
   </div>
+  <iframe name="batchDownload" title="有声 ZIP 下载" hidden></iframe>
   <section id="batchPanel" class="batch-panel" aria-label="有声批量下载进度" hidden>
     <strong>有声 ZIP 打包进度</strong>
     <progress id="batchProgress" value="0" max="1" aria-label="已处理单集进度"></progress>
@@ -102,7 +108,7 @@
 </aside>
 
 <!-- Now playing bar -->
-<footer class="player" id="player" data-empty="true">
+<section class="player" id="player" data-empty="true" aria-label="音频播放器" tabindex="-1">
   <div class="np-meta">
     <div class="np-cover" id="npCover" aria-hidden="true"><div class="np-cover-fallback">♪</div></div>
     <div class="np-text">
@@ -135,7 +141,7 @@
       <input class="vol-track" id="volTrack" type="range" min="0" max="100" step="5" value="75" aria-label="音量" aria-valuetext="75%">
     </div>
   </div>
-</footer>
+</section>
 
 <audio id="audio" crossorigin="anonymous"></audio>
 <div class="toast" id="toast" role="alert" aria-atomic="true"></div>

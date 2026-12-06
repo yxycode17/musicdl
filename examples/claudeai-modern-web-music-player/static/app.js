@@ -14,11 +14,37 @@ let activeAlbumToken = null;
 let searchResults = [];
 let albumRequest = null;
 
+/* landmark shortcuts */
+document.querySelectorAll('.skip-link').forEach(link => {
+  link.addEventListener('click', event => {
+    const target = $(link.getAttribute('href'));
+    if (!target) return;
+    // 只移动焦点，不改专辑路由，避免跳转路标时退出专辑。
+    event.preventDefault();
+    target.focus();
+    target.scrollIntoView({block: 'nearest'});
+  });
+});
+/* end landmark shortcuts */
+
 /* ------------------------------------------------------------------ */
 /* sources / chips                                                     */
 /* ------------------------------------------------------------------ */
+function readSearchPreferences() {
+  try { return JSON.parse(localStorage.getItem('musicdl.searchPreferences')) || {}; }
+  catch { return {}; }
+}
+function saveSearchPreferences() {
+  if (!sources.length) return;
+  const platforms = Object.fromEntries([...document.querySelectorAll('#musicSources input, #audioSources input')]
+    .map(box => [box.value, box.checked]));
+  const category = document.querySelector('input[name="category"]:checked').value;
+  try { localStorage.setItem('musicdl.searchPreferences', JSON.stringify({category, platforms})); }
+  catch { /* 浏览器禁用存储时，当前页面仍保留选择。 */ }
+}
 async function loadSources() {
   sources = await fetch('/api/sources').then(r => r.json());
+  const preferences = readSearchPreferences();
   const musicRow = $('#musicSources');
   const audioRow = $('#audioSources');
   musicRow.innerHTML = '';
@@ -35,7 +61,9 @@ async function loadSources() {
     const checkbox = document.createElement('input');
     checkbox.type = 'checkbox';
     checkbox.value = src.id;
-    checkbox.checked = src.default;
+    const saved = preferences.platforms?.[src.id];
+    checkbox.checked = typeof saved === 'boolean' ? saved : src.default;
+    checkbox.addEventListener('change', saveSearchPreferences);
     chip.append(checkbox, src.label);
     (src.group === 'audio' ? audioRow : musicRow).appendChild(chip);
   });
@@ -46,6 +74,7 @@ function activeSources() {
 }
 
 $('#categories').addEventListener('change', () => {
+  saveSearchPreferences();
   closeAlbumView();
   searchResults = [];
   const isAudio = document.querySelector('input[name="category"]:checked').value === 'audio';
@@ -583,9 +612,12 @@ document.addEventListener('keydown', (e) => {
 updatePlayerControls();
 loadSources().then(() => {
   const match = location.hash.match(/^#album\/([a-f0-9]{16})$/);
-  if (match) {
-    document.querySelector('input[name="category"][value="audio"]').checked = true;
+  const category = match ? 'audio' : readSearchPreferences().category;
+  if (category === 'audio' || category === 'music') {
+    document.querySelector(`input[name="category"][value="${category}"]`).checked = true;
     $('#categories').dispatchEvent(new Event('change'));
+  }
+  if (match) {
     history.replaceState(null, '', `#album/${match[1]}`);
     openAlbum(match[1]);
   }

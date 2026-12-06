@@ -454,7 +454,8 @@ def stream_audio_zip(entries, batch_id=None):
                                         timeout=(10, 30), verify=False)
                 if upstream.status_code != 200:
                     raise ValueError(f'HTTP {upstream.status_code}')
-                with archive.open(filename, 'w', force_zip64=True) as target:
+                info = zipfile.ZipInfo(filename, date_time=time.localtime()[:6])
+                with archive.open(info, 'w', force_zip64=True) as target:
                     yield output.drain()
                     for chunk in upstream.iter_content(chunk_size=64 * 1024):
                         if chunk:
@@ -489,6 +490,8 @@ def api_download_batch():
     album_tokens = {entry.get('album_token') for entry in entries}
     if len(album_tokens) != 1 or None in album_tokens:
         return '请进入同一个有声专辑后选择单集下载', 400
+    album_name = getattr(entries[0]['song_info'], 'album', None) or '有声单集'
+    zip_name = (sanitize_filename(album_name, platform='universal', max_len=240) or '有声单集') + '.zip'
     batch_id = request.form.get('batch_id') or uuid.uuid4().hex
     if len(batch_id) != 32 or any(c not in '0123456789abcdef' for c in batch_id):
         return '无效的下载任务标识', 400
@@ -515,7 +518,7 @@ def api_download_batch():
             raise
 
     return Response(stream_with_context(generate()), mimetype='application/zip', headers={
-        'Content-Disposition': "attachment; filename=audio.zip; filename*=UTF-8''" + quote('有声单集.zip'),
+        'Content-Disposition': "attachment; filename=audio.zip; filename*=UTF-8''" + quote(zip_name, safe=''),
         'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no',
     })
 
