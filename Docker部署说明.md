@@ -1,13 +1,13 @@
 # Linux amd64 镜像
 
-镜像名称：`yxy2099/musicdl:v2.1` 和 `yxy2099/musicdl:latest`，两个标签指向同一镜像。包含当前网页版修改、Python 3.13、锁定版本的 Python 依赖、Node.js 和 FFmpeg。
+镜像名称：`yxy2099/musicdl:v2.2` 和 `yxy2099/musicdl:latest`，两个标签指向同一镜像。包含当前网页版修改、Python 3.13、锁定版本的 Python 依赖、Node.js 和 FFmpeg。
 
 ## 构建
 
 在项目根目录执行，Apple 芯片 Mac 同样适用：
 
 ```sh
-docker buildx build --platform linux/amd64 --load -t yxy2099/musicdl:v2.1 -t yxy2099/musicdl:latest .
+docker buildx build --platform linux/amd64 --load -t yxy2099/musicdl:v2.2 -t yxy2099/musicdl:latest .
 ```
 
 若依赖下载较慢，可追加 `--build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple --build-arg DEBIAN_MIRROR=mirrors.tuna.tsinghua.edu.cn`。
@@ -56,7 +56,7 @@ MUSICDL_GID=10001
 ## 导出到其他机器
 
 ```sh
-docker save -o musicdl-linux-amd64.tar yxy2099/musicdl:v2.1 yxy2099/musicdl:latest
+docker save -o musicdl-linux-amd64.tar yxy2099/musicdl:v2.2 yxy2099/musicdl:latest
 ```
 
 在目标 Linux amd64 机器执行 `docker load -i musicdl-linux-amd64.tar`，再使用上述 Compose 配置启动。
@@ -65,11 +65,11 @@ docker save -o musicdl-linux-amd64.tar yxy2099/musicdl:v2.1 yxy2099/musicdl:late
 
 ## Docker Hub
 
-拉取固定版本：`docker pull yxy2099/musicdl:v2.1`；拉取最新版本：`docker pull yxy2099/musicdl:latest`。
+拉取固定版本：`docker pull yxy2099/musicdl:v2.2`；拉取最新版本：`docker pull yxy2099/musicdl:latest`。
 
 发布命令：
 
 ```sh
-docker push yxy2099/musicdl:v2.1
+docker push yxy2099/musicdl:v2.2
 docker push yxy2099/musicdl:latest
 ```

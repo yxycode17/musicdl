@@ -115,7 +115,7 @@ with app.app.test_client() as client, patch.object(app.REGISTRY, 'get', return_v
         response = client.post('/api/download-batch', data={'tokens': ['a', 'a', 'b', 'c'], 'batch_id': batch_id})
         zip_data = response.data
     assert response.status_code == 200 and response.mimetype == 'application/zip'
-    assert unquote(response.headers['Content-Disposition']).endswith("filename*=UTF-8''三国演义：全集选集.zip")
+    assert unquote(response.headers['Content-Disposition']).endswith("filename*=UTF-8''三国演义：全集选集-1-3.zip")
     with zipfile.ZipFile(io.BytesIO(zip_data)) as archive:
         assert archive.testzip() is None
         assert all(info.date_time == (2026, 12, 6, 14, 30, 22) for info in archive.infolist())
@@ -131,11 +131,30 @@ with app.app.test_client() as client, patch.object(app.REGISTRY, 'get', return_v
     state = client.get(f'/api/download-batch/{batch_id}/progress').json
     assert state['state'] == 'done' and state['processed'] == 3 and state['failed'] == 2
     assert state['received'] == 13
+    assert app.BATCH_PROGRESS[batch_id]['failed_indices'] == [1, 2]
+    with patch.object(app, 'stream_audio_zip', return_value=iter([b'retry'])) as retry_stream, \
+            patch.object(app.REGISTRY, 'get', return_value=entry) as retry_get:
+        retry = client.post('/api/download-batch', data={'retry_of': batch_id})
+        assert retry.status_code == 200 and retry.data == b'retry'
+        assert [call.args[0] for call in retry_get.call_args_list] == ['b', 'c']
+        assert len(retry_stream.call_args.args[0]) == 2
+        assert '-重试.zip' in unquote(retry.headers['Content-Disposition'])
+    assert client.post('/api/download-batch', data={'retry_of': 'missing'}).status_code == 400
+    for positions, suffix in [([501, 502, 503], '-501-503.zip'), ([2, 8], '-2-8-选2集.zip'), ([900], '-900-900.zip')]:
+        indexed = {str(i): dict(entry, album_index=i) for i in positions}
+        with patch.object(app.REGISTRY, 'get', side_effect=indexed.get), \
+                patch.object(app, 'stream_audio_zip', return_value=iter([b'zip'])):
+            selected = client.post('/api/download-batch', data={'tokens': list(indexed)})
+            assert selected.status_code == 200 and selected.data == b'zip'
+            assert unquote(selected.headers['Content-Disposition']).endswith(suffix)
     assert client.get('/api/download-batch/missing/progress').status_code == 404
     assert client.post('/api/download-batch', data={'tokens': ['a'], 'batch_id': 'bad'}).status_code == 400
     assert client.post('/api/download-batch', data={'tokens': ['a'], 'batch_id': batch_id}).status_code == 409
     assert client.post('/api/download-batch').status_code == 400
-    assert client.post('/api/download-batch', data={'tokens': [str(i) for i in range(501)]}).status_code == 400
+    with patch.object(app, 'stream_audio_zip', return_value=iter([b'zip'])) as stream_zip:
+        large = client.post('/api/download-batch', data={'tokens': [f'{i:016x}' for i in range(3000)]})
+        assert large.status_code == 200 and large.data == b'zip'
+        assert len(stream_zip.call_args.args[0]) == 3000
     entry['source'] = 'QQMusicClient'
     assert client.post('/api/download-batch', data={'tokens': ['a']}).status_code == 400
 with app.app.test_client() as client, patch.object(app.REGISTRY, 'get', return_value=None):

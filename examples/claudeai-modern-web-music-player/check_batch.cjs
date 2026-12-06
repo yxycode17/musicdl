@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const code = fs.readFileSync(path.join(__dirname, 'static/app.js'), 'utf8');
 const elements = new Map();
 const $ = id => {
-  if (!elements.has(id)) elements.set(id, {addEventListener(type, fn) { this[type] = fn; }});
+  if (!elements.has(id)) elements.set(id, {dataset: {}, addEventListener(type, fn) { this[type] = fn; }});
   return elements.get(id);
 };
 let category = 'audio', boxes = [];
@@ -15,7 +15,7 @@ const document = {
   querySelectorAll: selector => selector.endsWith(':checked') ? boxes.filter(b => b.checked) : boxes,
 };
 const timers = [];
-let progressState = {state: 'done', total: 2, processed: 2, received: 2048, failed: 0};
+let progressState = {state: 'done', total: 2, processed: 2, received: 2048, failed: 1};
 const context = vm.createContext({$, document, activeAlbumToken: 'album1', crypto: require('node:crypto').webcrypto,
   setTimeout: fn => timers.push(fn), fetch: async () => ({ok: true, status: 200, json: async () => progressState})});
 vm.runInContext(code.split('/* batch downloads */')[1].split('/* end batch downloads */')[0], context);
@@ -55,13 +55,40 @@ assert.equal($('#downloadSelected').disabled, true);
 assert.equal(submit(), true);
 boxes = Array.from({length: 501}, () => ({checked: true}));
 sync();
+// 正在打包仍阻止并行提交，完成后不再限制集数。
 assert.equal($('#downloadSelected').disabled, true);
-assert.equal(submit(), true);
+const range = (start, end) => {
+  $('#rangeStart').value = start;
+  $('#rangeEnd').value = end;
+  $('#rangeForm').submit({preventDefault() {}});
+};
+boxes = Array.from({length: 1200}, () => ({checked: true}));
+range(501, 1000);
+assert.equal(boxes.filter(box => box.checked).length, 500);
+assert.equal(boxes[499].checked, false);
+assert.equal(boxes[500].checked, true);
+assert.equal(boxes[999].checked, true);
+assert.equal(boxes[1000].checked, false);
+for (const invalid of [[0, 1], [5, 4], [1, 1201], [1.5, 2], ['', 2]]) {
+  range(...invalid);
+  assert.equal(boxes.filter(box => box.checked).length, 500);
+  assert.match($('#rangeStatus').textContent, /请输入/);
+}
+range(1, 1200);
+assert.equal(boxes.filter(box => box.checked).length, 1200);
 console.log('批量选择、全选、新结果及分类隔离检查通过');
 timers.shift()().then(() => {
   assert.match($('#batchDetails').textContent, /ZIP 已生成/);
   assert.equal($('#batchProgress').value, 2);
   assert.equal(vm.runInContext('batchRunning', context), false);
+  assert.equal($('#downloadSelected').disabled, false);
   assert.match($('#batchId').value, /^[0-9a-f]{32}$/);
+  assert.equal($('#retryForm').hidden, false);
+  assert.equal($('#retryOf').value, $('#batchId').value);
+  context.activeAlbumToken = null; // 返回搜索后仍能重试原任务。
+  $('#retryForm').submit({preventDefault() { throw Error('不应阻止重试'); }});
+  assert.match($('#retryBatchId').value, /^[0-9a-f]{32}$/);
+  assert.equal($('#retryForm').hidden, true);
+  assert.equal($('#batchProgress').max, 1);
   console.log('批量进度完成与按钮恢复检查通过');
 }).catch(error => { console.error(error); process.exitCode = 1; });

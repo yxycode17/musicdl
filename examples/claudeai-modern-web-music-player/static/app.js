@@ -196,9 +196,23 @@ function syncBatchSelection() {
   $('#selectAllEpisodes').disabled = !boxes.length;
   $('#selectAllEpisodes').checked = boxes.length > 0 && count === boxes.length;
   $('#selectAllEpisodes').indeterminate = count > 0 && count < boxes.length;
-  $('#downloadSelected').disabled = batchRunning || !isAudio || count === 0 || count > 500;
+  $('#rangeStart').max = $('#rangeEnd').max = boxes.length;
+  $('#selectRange').disabled = !isAudio || !boxes.length;
+  $('#downloadSelected').disabled = batchRunning || !isAudio || count === 0;
   $('#downloadSelected').textContent = `下载所选 ZIP（${count}）`;
 }
+$('#rangeForm').addEventListener('submit', event => {
+  event.preventDefault();
+  const boxes = [...document.querySelectorAll('.episode-select')];
+  const start = Number($('#rangeStart').value), end = Number($('#rangeEnd').value);
+  if (!activeAlbumToken || !Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start || end > boxes.length) {
+    $('#rangeStatus').textContent = `请输入 1 至 ${boxes.length} 之间的序号，结束序号不能小于起始序号。`;
+    return;
+  }
+  boxes.forEach((box, index) => { box.checked = index >= start - 1 && index < end; });
+  syncBatchSelection();
+  $('#rangeStatus').textContent = `已选择第 ${start} 至 ${end} 项，共 ${end - start + 1} 集。`;
+});
 $('#selectAllEpisodes').addEventListener('change', (event) => {
   document.querySelectorAll('.episode-select').forEach(box => { box.checked = event.target.checked; });
   syncBatchSelection();
@@ -206,12 +220,21 @@ $('#selectAllEpisodes').addEventListener('change', (event) => {
 $('#results').addEventListener('change', syncBatchSelection);
 $('#batchForm').addEventListener('submit', (event) => {
   const count = document.querySelectorAll('.episode-select:checked').length;
-  if (batchRunning || !activeAlbumToken || document.querySelector('input[name="category"]:checked').value !== 'audio' || count < 1 || count > 500) {
+  if (batchRunning || !activeAlbumToken || document.querySelector('input[name="category"]:checked').value !== 'audio' || count < 1) {
     event.preventDefault();
     return;
   }
+  beginBatch(count, '#batchId');
+});
+$('#retryForm').addEventListener('submit', event => {
+  const count = Number($('#retryFailed').dataset.count);
+  if (batchRunning || !$('#retryOf').value || !count) { event.preventDefault(); return; }
+  beginBatch(count, '#retryBatchId');
+});
+function beginBatch(count, idField) {
   const id = [...crypto.getRandomValues(new Uint8Array(16))].map(v => v.toString(16).padStart(2, '0')).join('');
-  $('#batchId').value = id;
+  $(idField).value = id;
+  $('#retryForm').hidden = true;
   batchRunning = true;
   syncBatchSelection();
   $('#batchPanel').hidden = false;
@@ -220,7 +243,7 @@ $('#batchForm').addEventListener('submit', (event) => {
   $('#batchDetails').textContent = '等待浏览器启动 ZIP 下载…';
   watchBatchProgress(id);
   $('#batchStatus').textContent = `已请求打包 ${count} 集，请在浏览器下载列表确认进度。`;
-});
+}
 
 function watchBatchProgress(id) {
   let missing = 0, failures = 0;
@@ -243,7 +266,14 @@ function watchBatchProgress(id) {
         $('#batchProgress').value = state.processed;
         if (previous !== state.processed) $('#batchAnnouncement').textContent = `已处理 ${state.processed}/${state.total} 集，失败 ${state.failed} 集`;
         const summary = `已处理 ${state.processed}/${state.total} 集，失败 ${state.failed} 集，已读取 ${(state.received / 1048576).toFixed(1)} MB`;
-        if (state.state === 'done') { finish(`${summary}。ZIP 已生成，请在浏览器确认下载完成。${state.failed ? '失败详情见包内清单。' : ''}`); return; }
+        if (state.state === 'done') {
+          finish(`${summary}。ZIP 已生成，请在浏览器确认下载完成。${state.failed ? '可重试失败单集；原 ZIP 中的不完整文件请按失败清单处理。' : ''}`);
+          $('#retryOf').value = id;
+          $('#retryFailed').dataset.count = state.failed;
+          $('#retryFailed').textContent = `重试失败单集（${state.failed}）`;
+          $('#retryForm').hidden = !state.failed;
+          return;
+        }
         if (state.state === 'cancelled' || state.state === 'error') { finish(`${summary}。下载连接已中断，请在浏览器检查并重试。`); return; }
         $('#batchDetails').textContent = `${summary}。正在处理：${state.current || '准备中'}`;
       }
@@ -268,6 +298,8 @@ async function openAlbum(token, refresh = false) {
   albumRequest?.abort();
   const controller = albumRequest = new AbortController();
   activeAlbumToken = token;
+  $('#rangeStart').value = $('#rangeEnd').value = 1;
+  $('#rangeStatus').textContent = '';
   $('#albumView').hidden = false;
   $('#albumTitle').textContent = '正在读取专辑目录…';
   $('#albumTitle').focus();
@@ -292,6 +324,7 @@ async function openAlbum(token, refresh = false) {
     for (const track of data.tracks) {
       tracks.set(track.token, track); queue.push(track.token); addRow(track);
     }
+    $('#rangeEnd').value = data.tracks.length || 1;
     $('#resultsHead').hidden = !data.tracks.length;
     $('#resultsHead').setAttribute('aria-label', `${data.album.song_name}单集目录`);
   } catch (error) {

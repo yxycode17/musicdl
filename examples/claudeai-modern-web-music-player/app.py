@@ -413,9 +413,10 @@ def api_album(token):
             if 'album_payload' not in entry or request.args.get('refresh') == '1':
                 episodes, note = list_episodes(MANAGER.client(entry['source']), entry['song_info'])
                 tracks = []
-                for episode in episodes:
+                for album_index, episode in enumerate(episodes, 1):
                     episode_token = REGISTRY.add(episode, entry['source'])
                     REGISTRY.get(episode_token)['album_token'] = token
+                    REGISTRY.get(episode_token)['album_index'] = album_index
                     tracks.append(_track_payload(episode, episode_token))
                 entry['album_payload'] = {'album': _track_payload(entry['song_info'], token), 'tracks': tracks, 'note': note}
             return jsonify(entry['album_payload'])
@@ -433,6 +434,7 @@ def _update_batch(batch_id, **fields):
 
 def stream_audio_zip(entries, batch_id=None):
     output, errors = _ZipStream(), []
+    failed_indices = []
     received = 0
     with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
         for index, entry in enumerate(entries, 1):
@@ -465,11 +467,12 @@ def stream_audio_zip(entries, batch_id=None):
                             yield output.drain()
             except Exception as err:
                 errors.append(f'{filename}：{type(err).__name__}；若存在同名音频文件，它可能不完整，请重新下载。')
+                failed_indices.append(index - 1)
             finally:
                 if upstream is not None:
                     upstream.close()
             yield output.drain()
-            _update_batch(batch_id, processed=index, failed=len(errors))
+            _update_batch(batch_id, processed=index, failed=len(errors), failed_indices=list(failed_indices))
         if errors:
             archive.writestr('下载失败清单.txt', '\n'.join(errors).encode('utf-8'))
     yield output.drain()
@@ -477,11 +480,16 @@ def stream_audio_zip(entries, batch_id=None):
 
 @app.route('/api/download-batch', methods=['POST'])
 def api_download_batch():
-    if request.content_length and request.content_length > 64 * 1024:
-        return '请求过大，请减少选择的单集', 413
     tokens = list(dict.fromkeys(request.form.getlist('tokens')))
-    if not 1 <= len(tokens) <= 500:
-        return '请选择 1 至 500 个单集', 400
+    retry_of = request.form.get('retry_of')
+    if retry_of:
+        with BATCH_LOCK:
+            previous = BATCH_PROGRESS.get(retry_of)
+            if not previous or previous['state'] != 'done':
+                return '原下载任务未完成或已过期', 400
+            tokens = [previous['tokens'][i] for i in previous['failed_indices']]
+    if not tokens:
+        return '请至少选择一个单集', 400
     entries = [REGISTRY.get(token) for token in tokens]
     if any(entry is None for entry in entries):
         return '部分结果已过期，请重新搜索后下载', 404
@@ -491,7 +499,12 @@ def api_download_batch():
     if len(album_tokens) != 1 or None in album_tokens:
         return '请进入同一个有声专辑后选择单集下载', 400
     album_name = getattr(entries[0]['song_info'], 'album', None) or '有声单集'
-    zip_name = (sanitize_filename(album_name, platform='universal', max_len=240) or '有声单集') + '.zip'
+    positions = sorted(entry.get('album_index', index) for index, entry in enumerate(entries, 1))
+    range_label = f'{positions[0]}-{positions[-1]}'
+    if positions[-1] - positions[0] + 1 != len(positions):
+        range_label += f'-选{len(positions)}集'
+    suffix = f'-{range_label}' + ('-重试' if retry_of else '') + '.zip'
+    zip_name = (sanitize_filename(album_name, platform='universal', max_len=255 - len(suffix.encode('utf-8'))) or '有声单集') + suffix
     batch_id = request.form.get('batch_id') or uuid.uuid4().hex
     if len(batch_id) != 32 or any(c not in '0123456789abcdef' for c in batch_id):
         return '无效的下载任务标识', 400
@@ -504,7 +517,7 @@ def api_download_batch():
         if len(BATCH_PROGRESS) >= 128:
             return '下载任务过多，请稍后再试', 429
         BATCH_PROGRESS[batch_id] = dict(state='running', total=len(entries), processed=0, failed=0,
-                                        received=0, current='', updated=time.time())
+                                        received=0, current='', updated=time.time(), tokens=tokens, failed_indices=[])
 
     def generate():
         try:
@@ -527,6 +540,8 @@ def api_download_batch():
 def api_batch_progress(batch_id):
     with BATCH_LOCK:
         state = dict(BATCH_PROGRESS.get(batch_id) or {})
+    state.pop('tokens', None)
+    state.pop('failed_indices', None)
     return jsonify(state), 200 if state else 404, {'Cache-Control': 'no-store'}
 
 

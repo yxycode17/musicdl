@@ -52,6 +52,7 @@ with patch.object(app.MANAGER, 'client', return_value=fake_client), \
     with app.app.test_client() as web:
         payload = web.get(f'/api/album/{token}').json
         assert payload['album']['kind'] == 'album' and len(payload['tracks']) == 2
+        assert [app.REGISTRY.get(track['token'])['album_index'] for track in payload['tracks']] == [1, 2]
         web.get(f'/api/album/{token}')
         assert listing.call_count == 1
         web.get(f'/api/album/{token}?refresh=1')

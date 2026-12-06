@@ -59,11 +59,20 @@
     <button id="refreshAlbum" type="button">重新读取目录</button>
   </section>
   <div id="batchBar" class="batch-bar" hidden>
+    <form id="rangeForm" aria-label="按目录序号选择单集">
+      <label for="rangeStart">起始序号</label>
+      <input id="rangeStart" type="number" min="1" step="1" value="1" required aria-describedby="rangeHint">
+      <label for="rangeEnd">结束序号</label>
+      <input id="rangeEnd" type="number" min="1" step="1" value="1" required aria-describedby="rangeHint">
+      <button id="selectRange" type="submit" disabled>选择范围</button>
+    </form>
+    <span id="rangeHint">按当前目录顺序（从 1 开始，包含起止项），替换当前勾选。</span>
+    <span id="rangeStatus" role="status"></span>
     <form id="batchForm" method="post" action="/api/download-batch" target="batchDownload">
       <input id="batchId" type="hidden" name="batch_id">
       <button id="downloadSelected" type="submit" disabled>下载所选 ZIP（0）</button>
     </form>
-    <span>最多选择 500 集，打包成一个 ZIP；进度在浏览器下载列表查看。若有失败，请查看包内失败清单。</span>
+    <span>所选单集打包成一个 ZIP，不限制集数；进度在浏览器下载列表查看。若有失败，请查看包内失败清单。</span>
     <span id="batchStatus" role="status"></span>
   </div>
   <iframe name="batchDownload" title="有声 ZIP 下载" hidden></iframe>
@@ -72,6 +81,11 @@
     <progress id="batchProgress" value="0" max="1" aria-label="已处理单集进度"></progress>
     <div id="batchDetails"></div>
     <div id="batchAnnouncement" class="sr-only" role="status" aria-atomic="true"></div>
+    <form id="retryForm" method="post" action="/api/download-batch" target="batchDownload" hidden>
+      <input id="retryOf" type="hidden" name="retry_of">
+      <input id="retryBatchId" type="hidden" name="batch_id">
+      <button id="retryFailed" type="submit">重试失败单集</button>
+    </form>
     <small>此处显示音频读取和 ZIP 生成进度；最终保存结果请查看浏览器下载列表。</small>
   </section>
   <table class="results-table" id="resultsHead" aria-label="音乐搜索结果" hidden>

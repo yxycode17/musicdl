@@ -96,6 +96,8 @@ body{display:grid;grid-template-rows:auto auto 1fr var(--player-h);height:100vh}
 .batch-bar[hidden],#selectionHeading[hidden]{display:none}
 .batch-bar button{padding:8px 12px;border-radius:8px;background:var(--mint);color:var(--ink);cursor:pointer}
 .batch-bar button:disabled{opacity:.45;cursor:default}
+#rangeForm{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#rangeForm input{width:7em;padding:8px;border:1px solid var(--muted);border-radius:6px;background:var(--ink);color:var(--text)}
 .episode-select,#selectAllEpisodes{width:17px;height:17px;accent-color:var(--mint)}
 .batch-panel{padding:12px 16px;margin-bottom:12px;border:1px solid var(--line-2);border-radius:10px;background:var(--ink-2);display:grid;gap:8px;font-size:13px}
 .batch-panel[hidden]{display:none}
