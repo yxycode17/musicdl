@@ -18,8 +18,11 @@ COPY setup.py README.md LICENSE ./
 COPY musicdl ./musicdl
 RUN pip install --no-cache-dir --no-deps --no-build-isolation .
 COPY examples/claudeai-modern-web-music-player /app/web
+COPY scripts/build_cookies_for_ximalaya.py scripts/build_cookies_for_qingtingfm.py /app/scripts/
 RUN python /app/web/check_local.py \
     && python /app/web/check_albums.py \
+    && python /app/web/check_accounts.py \
+    && python /app/web/check_search.py \
     && useradd --uid 10001 --user-group --no-create-home musicdl \
     && mkdir -p /data \
     && chown -R musicdl:musicdl /app /data

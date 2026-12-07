@@ -29,6 +29,17 @@ with patch.object(albums, '_json', side_effect=pages) as get:
     assert [e.identifier for e in episodes] == ['11', '12'] and get.call_count == 2
     assert all(not e.download_url for e in episodes)
 client.audio_link_tester.test.assert_not_called()
+html_result = albums.SongInfo(download_url='https://example.com/error.html', ext='html', download_url_status={'ok': True})
+audio_result = albums.SongInfo(download_url='https://example.com/audio.mp3', ext='mp3', download_url_status={'ok': True})
+client._parsewithofficialapiv2.return_value = html_result
+client._parsewithofficialapiv1.return_value = audio_result
+assert albums.resolve_episode(client, episodes[0]) is audio_result
+client._parsewithofficialapiv1.return_value = html_result
+try:
+    albums.resolve_episode(client, episodes[0])
+    raise AssertionError('不得接受 HTML 链接')
+except ValueError:
+    pass
 with patch.object(albums, '_json', side_effect=[pages[0], pages[0]]):
     try:
         albums.list_episodes(client, album)
@@ -43,7 +54,7 @@ rss = b'<rss><channel><item><title>one</title><enclosure url="https://example.co
 rss_client = Mock(source='ITunesMusicClient')
 rss_client.get.return_value = Mock(content=rss)
 itunes_tracks, note = albums.list_episodes(rss_client, captured['ITunesMusicClient'])
-assert len(itunes_tracks) == 2 and 'RSS' in note  # 无音频地址的目录项也不隐藏。
+assert len(itunes_tracks) == 2 and '历史' in note  # 无音频地址的目录项也不隐藏。
 
 fake_client = SimpleNamespace(default_download_headers={}, default_download_cookies={})
 with patch.object(app.MANAGER, 'client', return_value=fake_client), \

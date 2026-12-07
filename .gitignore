@@ -102,3 +102,7 @@ venv.bak/
 
 # mypy
 .mypy_cache/
+
+# 网页平台登录凭据，仅保存在部署数据目录。
+examples/claudeai-modern-web-music-player/accounts/
+docker-build-public.json

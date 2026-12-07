@@ -1,13 +1,14 @@
-# Linux amd64 镜像
+# Linux amd64 / arm64 镜像
 
-镜像名称：`yxy2099/musicdl:v2.2` 和 `yxy2099/musicdl:latest`，两个标签指向同一镜像。包含当前网页版修改、Python 3.13、锁定版本的 Python 依赖、Node.js 和 FFmpeg。
+镜像名称：`yxy2099/musicdl:v2.4` 和 `yxy2099/musicdl:latest`，两个标签指向同一个多架构索引，包含 `linux/amd64` 和 `linux/arm64`。Docker 按宿主机架构自动选择，DS224+ 使用 amd64，Apple 芯片 Mac 使用 arm64。包含当前网页版修改、Python 3.13、锁定版本的 Python 依赖、Node.js 和 FFmpeg。
 
 ## 构建
 
-在项目根目录执行，Apple 芯片 Mac 同样适用：
+在项目根目录执行，Apple 芯片 Mac 同样适用。当前 Mac 使用经典镜像存储，先分别构建并载入两个架构，发布时合并标签：
 
 ```sh
-docker buildx build --platform linux/amd64 --load -t yxy2099/musicdl:v2.2 -t yxy2099/musicdl:latest .
+docker buildx build --platform linux/amd64 --load -t yxy2099/musicdl:v2.4-amd64 .
+docker buildx build --platform linux/arm64 --load -t yxy2099/musicdl:v2.4-arm64 .
 ```
 
 若依赖下载较慢，可追加 `--build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple --build-arg DEBIAN_MIRROR=mirrors.tuna.tsinghua.edu.cn`。
@@ -38,6 +39,8 @@ docker run -d --name musicdl --restart unless-stopped -p 9000:5000 yxy2099/music
 
 容器 `/data` 存放 musicdl 运行日志、缓存和工作目录，不用于保存网页下载的音乐。默认使用 Docker 命名卷 `musicdl-data`。
 
+网页平台登录凭据保存在 `/data/accounts/accounts.json`。在 DSM 中将同一个宿主机目录持续挂载到 `/data`，更新或重建容器时即可保留账号；只有浏览器缓存不能持久化服务器账号。目录需允许容器用户写入。账号凭据不打包进镜像，备份 `/data` 时也应保护这份凭据文件。网页提供喜马拉雅扫码、蜻蜓 FM 手机号密码以及四个有声平台的 Cookie 导入；所有访问者共用账号，平台登录不替代网站自身访问控制。
+
 在 `compose.yaml` 同目录的 `.env` 中配置 NAS 路径与端口，例如：
 
 ```dotenv
@@ -56,20 +59,21 @@ MUSICDL_GID=10001
 ## 导出到其他机器
 
 ```sh
-docker save -o musicdl-linux-amd64.tar yxy2099/musicdl:v2.2 yxy2099/musicdl:latest
+docker save -o musicdl-linux-amd64.tar yxy2099/musicdl:v2.4-amd64
 ```
 
-在目标 Linux amd64 机器执行 `docker load -i musicdl-linux-amd64.tar`，再使用上述 Compose 配置启动。
+在目标 Linux amd64 机器执行 `docker load -i musicdl-linux-amd64.tar`，然后将 Compose 的 `image` 改为 `yxy2099/musicdl:v2.4-amd64`。arm64 可按同样方式导出和导入对应架构标签。
 
-构建过程会运行 `check_local.py` 和 `check_albums.py`，检查搜索兼容性、专辑目录和浏览器流式下载。依赖锁文件为 `requirements-web.lock`。
+构建过程会运行 `check_local.py`、`check_albums.py`、`check_accounts.py` 和 `check_search.py`，检查搜索兼容性、专辑目录、浏览器流式下载及账号持久化。依赖锁文件为 `requirements-web.lock`。
 
 ## Docker Hub
 
-拉取固定版本：`docker pull yxy2099/musicdl:v2.2`；拉取最新版本：`docker pull yxy2099/musicdl:latest`。
+拉取固定版本：`docker pull yxy2099/musicdl:v2.4`；拉取最新版本：`docker pull yxy2099/musicdl:latest`。
 
-发布命令：
+在 Mac 本机终端执行发布脚本（使用 Docker Desktop 已登录的凭据）：
 
 ```sh
-docker push yxy2099/musicdl:v2.2
-docker push yxy2099/musicdl:latest
+sh /Users/yuxiyang/MusicDL-v2.4/publish-v2.4.sh
 ```
+
+脚本先推送 `v2.4-amd64` 和 `v2.4-arm64`，全部成功后才创建统一的 `v2.4` 和 `latest` 多架构标签。仅在 Docker Desktop 中分别推送两个架构镜像不会自动合并；仍需运行脚本中的 `docker buildx imagetools create`。可重复运行脚本，已上传的层会复用。完成发布后再在 NAS 拉取 `v2.4` 或 `latest`；构建本地架构标签不会更新远程 `latest`。

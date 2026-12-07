@@ -10,6 +10,10 @@
 !examples/
 !examples/claudeai-modern-web-music-player/
 !examples/claudeai-modern-web-music-player/**
+!scripts/
+!scripts/build_cookies_for_ximalaya.py
+!scripts/build_cookies_for_qingtingfm.py
+**/accounts/
 **/__pycache__
 **/*.pyc
 **/*.log

@@ -1,12 +1,11 @@
 """复用 musicdl 搜索及音频解析；专辑目录独立分页读取，音频按需解析。"""
 import copy
 import math
-import re
 import xml.etree.ElementTree as ET
 from functools import partial
 from urllib.parse import urlparse, parse_qs
 
-from musicdl.modules.utils import SongInfo, SongInfoUtils
+from musicdl.modules.utils import SongInfo, SongInfoUtils, AudioLinkTester
 
 
 def album_search_client(client):
@@ -146,7 +145,7 @@ def list_episodes(client, album):
             tracks.append({'id': f'{identifier}-{index}', 'title': item.findtext('title') or f'第 {index} 集',
                            'audio_url': enclosure.get('url') if enclosure is not None else '',
                            'duration_text': item.findtext('{http://www.itunes.com/dtds/podcast-1.0.dtd}duration') or ''})
-        note = '列出 RSS 当前公开的全部单集；历史单集是否保留由发布者决定。'
+        note = '仅含当前公开单集，可能不含历史内容。'
     else:
         raise ValueError('该平台暂不支持专辑目录')
     episodes, seen = [], set()
@@ -163,7 +162,7 @@ def list_episodes(client, album):
         episodes.append(episode)
     if expected and len(episodes) < expected:
         note = f'平台标称 {expected} 集，本次返回 {len(episodes)} 集，目录可能不完整，请重试。'
-    return episodes, note or '已读取平台返回的专辑目录；音频在播放或下载时解析，付费及失效内容可能无法下载。'
+    return episodes, note or '付费或失效内容可能无法播放、下载。'
 
 
 def resolve_episode(client, episode):
@@ -171,11 +170,13 @@ def resolve_episode(client, episode):
     source = client.source
     if source == 'XimalayaMusicClient':
         parsers = [client._parsewithofficialapiv2, client._parsewithofficialapiv1]
+        if getattr(client, 'default_search_cookies', None):
+            parsers.reverse()
         result = None
         for parser in parsers:
             try:
                 result = parser(search_result=raw, request_overrides={})
-                if result.with_valid_download_url:
+                if result.with_valid_download_url and AudioLinkTester.isvalidaudioext(result.ext):
                     break
             except Exception:
                 continue
@@ -184,12 +185,10 @@ def resolve_episode(client, episode):
     elif source == 'LRTSMusicClient':
         parser = client._parsebookwithofficialapiv1 if episode.web_episode['kind'] == 'book' else client._parsealbumwithofficialapiv1
         result = parser(section_idx=episode.web_episode['index'], search_result=raw, request_overrides={})
+    elif source == 'LizhiMusicClient':
+        result = client._parsewithofficialapiv1(search_result={'voiceInfo': {'voiceId': episode.identifier}}, request_overrides={})
     else:
         url = raw.get('audio_url') or raw.get('voiceTrack')
-        if source == 'LizhiMusicClient' and not url:
-            date = re.search(r'/(\d{4}/\d{2}/\d{2})(?:/|$)', raw.get('cover') or '')
-            if date:
-                url = f'https://cdn101.lizhi.fm/audio/{date.group(1)}/{episode.identifier}_sd.m4a'
         if not isinstance(url, str) or not url.startswith(('https://', 'http://')):
             raise ValueError('此单集未提供音频地址')
         status = client.audio_link_tester.test(url=url, request_overrides={}, renew_session=True)
@@ -198,6 +197,6 @@ def resolve_episode(client, episode):
         result.download_url_status = status
         result.ext = status.get('ext') or urlparse(url).path.rsplit('.', 1)[-1]
         result.file_size = status.get('file_size')
-    if result is None or not result.with_valid_download_url:
+    if result is None or not result.with_valid_download_url or not AudioLinkTester.isvalidaudioext(result.ext):
         raise ValueError('单集暂不可用，可能需要账号权限或音频已失效')
     return result

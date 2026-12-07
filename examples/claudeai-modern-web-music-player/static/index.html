@@ -10,12 +10,6 @@
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<nav class="skip-nav" aria-label="页面快速跳转">
-  <a class="skip-link" href="#searchInput">跳到搜索</a>
-  <a class="skip-link" href="#sourceFilters">跳到分类和平台筛选</a>
-  <a class="skip-link" href="#mainContent">跳到搜索结果或专辑单集</a>
-  <a class="skip-link" href="#player">跳到播放器</a>
-</nav>
 <div class="grain" aria-hidden="true"></div>
 
 <header class="topbar">
@@ -35,7 +29,46 @@
     <input id="searchInput" type="text" placeholder="搜索歌曲、艺人…" spellcheck="false">
     <button type="submit" id="searchBtn">搜索</button>
   </form>
+  <button id="accountsOpen" type="button" aria-haspopup="dialog" aria-controls="accountsDialog">平台账号</button>
 </header>
+
+<dialog id="accountsDialog" aria-labelledby="accountsTitle" aria-describedby="accountsHelp">
+  <h2 id="accountsTitle">平台账号</h2>
+  <p id="accountsHelp">账号由所有访问者共用，重启后保留。付费内容仍需相应权益。</p>
+  <label for="accountSource">有声平台</label>
+  <select id="accountSource">
+    <option value="XimalayaMusicClient">喜马拉雅</option>
+    <option value="QingtingMusicClient">蜻蜓 FM</option>
+    <option value="LizhiMusicClient">荔枝</option>
+    <option value="LRTSMusicClient">懒人听书</option>
+    <option value="ITunesMusicClient">iTunes 播客</option>
+  </select>
+  <p id="accountState" role="status"></p>
+  <div id="accountControls">
+    <button id="accountQrStart" type="button">喜马拉雅扫码登录</button>
+    <section id="accountQrPanel" aria-label="喜马拉雅扫码登录" hidden>
+      <p>用喜马拉雅 App 扫码确认，二维码 3 分钟内有效。</p>
+      <img id="accountQrImage" alt="喜马拉雅登录二维码" width="200" height="200">
+    </section>
+    <form id="accountPasswordForm" hidden>
+      <label for="accountPhone">蜻蜓 FM 手机号</label>
+      <input id="accountPhone" type="tel" autocomplete="username" required>
+      <label for="accountPassword">蜻蜓 FM 密码</label>
+      <input id="accountPassword" type="password" autocomplete="current-password" required>
+      <button type="submit">登录并保存</button>
+      <small>不保存手机号和密码。需额外验证时，请在官网登录后导入 Cookie。</small>
+    </form>
+    <form id="accountCookieForm">
+      <label for="accountCookies">导入已登录账号的 Cookie</label>
+      <textarea id="accountCookies" rows="4" maxlength="32768" spellcheck="false" autocomplete="off" required aria-describedby="cookieHelp"></textarea>
+      <small id="cookieHelp">支持 Cookie 字符串或 JSON。保存后不显示内容，失效后需重新导入。</small>
+      <button type="submit">保存 Cookie</button>
+    </form>
+    <button id="accountClear" type="button">清除账号</button>
+  </div>
+  <p id="accountMessage" role="status" aria-live="polite"></p>
+  <button id="accountsClose" type="button">关闭</button>
+</dialog>
 
 <section class="sourcebar" id="sourceFilters" aria-label="分类和平台筛选" tabindex="-1">
   <fieldset class="categories" id="categories">
@@ -43,20 +76,50 @@
     <label><input type="radio" name="category" value="music" checked> 音乐</label>
     <label><input type="radio" name="category" value="audio"> 有声</label>
   </fieldset>
-  <span class="sourcebar-label">平台可多选，改选后请重新搜索</span>
+  <span class="sourcebar-label">可多选，改选后重新搜索</span>
+  <details id="hotkeyHelp">
+    <summary>快捷键说明</summary>
+    <table>
+      <caption>播放器快捷键</caption>
+      <thead><tr><th scope="col">操作</th><th scope="col">快捷键</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">播放 / 暂停</th><td><kbd>P</kbd></td></tr>
+        <tr><th scope="row">上一首</th><td><kbd class="hotkey-modifier">Ctrl</kbd> + <kbd>←</kbd></td></tr>
+        <tr><th scope="row">下一首</th><td><kbd class="hotkey-modifier">Ctrl</kbd> + <kbd>→</kbd></td></tr>
+        <tr><th scope="row">音量增加 5%</th><td><kbd class="hotkey-modifier">Ctrl</kbd> + <kbd>↑</kbd></td></tr>
+        <tr><th scope="row">音量减少 5%</th><td><kbd class="hotkey-modifier">Ctrl</kbd> + <kbd>↓</kbd></td></tr>
+      </tbody>
+    </table>
+    <p>先选择歌曲播放。输入框、下拉框和账号设置中不触发。可取消“启用快捷键”。</p>
+  </details>
   <div id="chips">
     <div class="chips" id="musicSources" role="group" aria-label="音乐平台"></div>
-    <div class="chips" id="audioSources" role="group" aria-label="有声与电台" hidden></div>
+    <div class="chips" id="audioSources" role="group" aria-label="有声平台" hidden></div>
   </div>
-  <span class="sourcebar-hint" id="searchStatus" role="status" aria-atomic="true"></span>
 </section>
 
+  <section id="batchPanel" class="batch-panel" aria-label="有声批量下载进度" hidden>
+    <h2>打包进度</h2>
+    <progress id="batchProgress" value="0" max="1" aria-label="已处理单集进度"></progress>
+    <div id="batchDetails"></div>
+    <div id="batchAnnouncement" class="sr-only" role="status" aria-atomic="true"></div>
+    <button id="cancelBatch" type="button" disabled>取消打包</button>
+    <form id="retryForm" method="post" action="/api/download-batch" target="batchDownload" hidden>
+      <input id="retryOf" type="hidden" name="retry_of">
+      <input id="retryBatchId" type="hidden" name="batch_id">
+      <button id="retryFailed" type="submit">重试失败单集</button>
+    </form>
+    <small>保存进度请查看浏览器下载列表。</small>
+  </section>
+
 <main class="results-wrap" id="mainContent" tabindex="-1" aria-label="搜索结果或专辑单集">
+  <h2 id="searchStatus" hidden></h2>
+  <span class="sr-only" id="searchAnnouncement" role="status" aria-atomic="true"></span>
   <section id="albumView" aria-labelledby="albumTitle" hidden>
     <a href="#" id="backToSearch">返回搜索结果</a>
     <h2 id="albumTitle" tabindex="-1">专辑详情</h2>
     <p id="albumNote" role="status"></p>
-    <button id="refreshAlbum" type="button">重新读取目录</button>
+    <button id="refreshAlbum" type="button">刷新目录</button>
   </section>
   <div id="batchBar" class="batch-bar" hidden>
     <form id="rangeForm" aria-label="按目录序号选择单集">
@@ -66,31 +129,20 @@
       <input id="rangeEnd" type="number" min="1" step="1" value="1" required aria-describedby="rangeHint">
       <button id="selectRange" type="submit" disabled>选择范围</button>
     </form>
-    <span id="rangeHint">按当前目录顺序（从 1 开始，包含起止项），替换当前勾选。</span>
+    <span id="rangeHint">按目录序号选择，含起止项，替换原勾选。</span>
     <span id="rangeStatus" role="status"></span>
     <form id="batchForm" method="post" action="/api/download-batch" target="batchDownload">
       <input id="batchId" type="hidden" name="batch_id">
       <button id="downloadSelected" type="submit" disabled>下载所选 ZIP（0）</button>
     </form>
-    <span>所选单集打包成一个 ZIP，不限制集数；进度在浏览器下载列表查看。若有失败，请查看包内失败清单。</span>
+    <span>所选单集合并为一个 ZIP，失败项可重试。</span>
     <span id="batchStatus" role="status"></span>
   </div>
   <iframe name="batchDownload" title="有声 ZIP 下载" hidden></iframe>
-  <section id="batchPanel" class="batch-panel" aria-label="有声批量下载进度" hidden>
-    <strong>有声 ZIP 打包进度</strong>
-    <progress id="batchProgress" value="0" max="1" aria-label="已处理单集进度"></progress>
-    <div id="batchDetails"></div>
-    <div id="batchAnnouncement" class="sr-only" role="status" aria-atomic="true"></div>
-    <form id="retryForm" method="post" action="/api/download-batch" target="batchDownload" hidden>
-      <input id="retryOf" type="hidden" name="retry_of">
-      <input id="retryBatchId" type="hidden" name="batch_id">
-      <button id="retryFailed" type="submit">重试失败单集</button>
-    </form>
-    <small>此处显示音频读取和 ZIP 生成进度；最终保存结果请查看浏览器下载列表。</small>
-  </section>
+
   <table class="results-table" id="resultsHead" aria-label="音乐搜索结果" hidden>
     <thead><tr>
-      <th id="selectionHeading" scope="col" hidden><input id="selectAllEpisodes" type="checkbox" aria-label="全选当前已显示的单集" disabled></th>
+      <th id="selectionHeading" scope="col" hidden><input id="selectAllEpisodes" type="checkbox" aria-label="全选单集" disabled></th>
       <th scope="col">封面</th>
       <th scope="col" id="titleHeading">歌曲</th>
       <th scope="col" id="artistHeading">歌手</th>
@@ -107,8 +159,12 @@
     <div class="placeholder-viz" aria-hidden="true">
       <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
     </div>
-    <h2>从一句歌词开始</h2>
-    <p>输入关键词，结果会随搜索逐条浮现 —— 不必等待整页加载。</p>
+    <h2>搜索音乐</h2>
+    <p>输入歌曲名或歌手名。</p>
+  </div>
+  <div id="loadMoreArea" hidden>
+    <button id="loadMore" type="button">加载更多</button>
+    <p id="loadMoreNote">加载下一页结果。</p>
   </div>
 </main>
 
@@ -128,6 +184,7 @@
     <div class="np-text">
       <div class="np-title" id="npTitle">未在播放</div>
       <div class="np-artist" id="npArtist">选择一首歌开始</div>
+      <div id="playbackStatus" role="status" aria-atomic="true"></div>
     </div>
     <button class="np-lyric-btn" id="lyricsToggle" title="歌词" aria-label="显示歌词" aria-expanded="false" aria-controls="lyricsPanel" disabled>词</button>
   </div>
@@ -135,11 +192,17 @@
   <div class="np-center">
     <div class="transport">
       <button id="prevBtn" class="t-btn" aria-label="上一首"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M7 5v14M19 5L9 12l10 7z" fill="currentColor"/></svg></button>
-      <button id="playBtn" class="t-btn play" aria-label="播放/暂停">
+      <button id="playBtn" aria-keyshortcuts="P" class="t-btn play" aria-label="播放/暂停">
         <svg class="ic-play" viewBox="0 0 24 24" width="22" height="22"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>
         <svg class="ic-pause" viewBox="0 0 24 24" width="22" height="22" hidden><path d="M7 5h4v14H7zM13 5h4v14h-4z" fill="currentColor"/></svg>
       </button>
       <button id="nextBtn" class="t-btn" aria-label="下一首"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M17 5v14M5 5l10 7L5 19z" fill="currentColor"/></svg></button>
+      <label class="sr-only" for="playMode">播放模式</label>
+      <select id="playMode">
+        <option value="sequence">顺序播放</option>
+        <option value="one">单曲循环</option>
+        <option value="all" selected>全部循环</option>
+      </select>
     </div>
     <div class="seek">
       <span class="time" id="curTime">0:00</span>
@@ -149,10 +212,11 @@
   </div>
 
   <div class="np-right">
+    <label><input id="hotkeysEnabled" type="checkbox" checked> 启用快捷键</label>
     <canvas class="viz" id="viz" width="220" height="44" aria-hidden="true"></canvas>
     <div class="vol">
       <svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 9v6h4l5 5V4L8 9H4z" fill="currentColor"/></svg>
-      <input class="vol-track" id="volTrack" type="range" min="0" max="100" step="5" value="75" aria-label="音量" aria-valuetext="75%">
+      <input class="vol-track" id="volTrack" type="range" min="0" max="100" step="5" value="100" aria-label="音量" aria-valuetext="100%">
     </div>
   </div>
 </section>
@@ -160,5 +224,6 @@
 <audio id="audio" crossorigin="anonymous"></audio>
 <div class="toast" id="toast" role="alert" aria-atomic="true"></div>
 <script src="/static/app.js"></script>
+<script src="/static/accounts.js"></script>
 </body>
 </html>

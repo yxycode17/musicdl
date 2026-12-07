@@ -30,28 +30,49 @@ with app.app.test_client() as client:
     # ZIP 提交到已有隐藏框架，避免打开空白标签页或离开当前专辑。
     html = BeautifulSoup(page.data, 'html.parser')
     assert len(html.find_all('main')) == 1
-    assert html.find('nav', attrs={'aria-label': '页面快速跳转'})
-    for link in html.select('.skip-link'):
-        assert html.find(id=link['href'][1:]) is not None
+    assert not html.select('.skip-link')
+    assert html.find('form', attrs={'role': 'search', 'aria-label': '搜索音乐或有声内容'})
+    assert not html.find(id='searchStatus').has_attr('role')
+    assert html.find(id='searchStatus').name == 'h2'
+    assert html.find(id='searchStatus').find_parent('main')
+    assert not html.find(id='searchStatus').has_attr('aria-live')
+    assert html.find(id='searchAnnouncement')['role'] == 'status'
+    assert not html.find(id='batchDetails').has_attr('aria-live')
     for landmark_id in ('sourceFilters', 'player', 'batchPanel'):
         region = html.find('section', id=landmark_id)
         assert region and region.get('aria-label')
+    assert html.find(id='batchPanel').parent.name == 'body', '进度面板必须独立于搜索结果滚动区域'
     batch_form = html.find('form', id='batchForm')
     target = batch_form['target']
     assert not target.startswith('_') and 'noopener' not in batch_form.get('rel', [])
     assert html.find('iframe', attrs={'name': target}).has_attr('hidden')
     sources = client.get('/api/sources').json
-    assert len(sources) == 11
-    assert [s['id'] for s in sources if s['default'] and s['group'] == 'music'] == ['KuwoMusicClient', 'QQMusicClient']
+    assert len(sources) == 12
+    assert not any(s['id'] == 'SpotifyMusicClient' for s in sources)
+    assert next(s for s in sources if s['id'] == 'YouTubeMusicClient')['default'] is False
+    assert [s['id'] for s in sources[:2]] == ['QQMusicClient', 'KuwoMusicClient']
+    assert html.find(id='volTrack')['value'] == '100'
+    assert html.find(id='volTrack')['aria-label'] == '音量'
+    assert not html.find(id='volTrack').has_attr('aria-keyshortcuts')
+    assert not html.find(id='volTrack').has_attr('aria-describedby')
+    help_panel = html.find('details', id='hotkeyHelp')
+    assert help_panel and len(help_panel.select('tbody tr')) == 5
+    assert len(help_panel.select('th[scope="row"]')) == 5
+    assert [s['id'] for s in sources if s['default'] and s['group'] == 'music'] == ['QQMusicClient', 'KuwoMusicClient']
     assert [s['id'] for s in sources if s['group'] == 'audio'] == ['XimalayaMusicClient', 'LizhiMusicClient', 'QingtingMusicClient', 'LRTSMusicClient', 'ITunesMusicClient']
     assert all(s['default'] for s in sources if s['group'] == 'audio')
     assert client.get('/api/search?q=').status_code == 400
     with patch.object(app, 'search_stream', return_value=iter(())) as search:
         client.get('/api/search?q=test').get_data()
-        search.assert_called_once_with('test', ['KuwoMusicClient', 'QQMusicClient'])
+        search.assert_called_once_with('test', ['QQMusicClient', 'KuwoMusicClient'])
     with patch.object(app, 'search_stream', return_value=iter(())) as search:
         client.get('/api/search?q=test&sources=ITunesMusicClient').get_data()
         search.assert_called_once_with('test', ['ITunesMusicClient'])
+    with patch.object(app, 'search_stream', return_value=iter(())) as search:
+        client.get('/api/search?q=test&sources=KuwoMusicClient&page=2').get_data()
+        search.assert_called_once_with('test', ['KuwoMusicClient'], page=2)
+    for page in ('0', '-1', 'abc', '1001'):
+        assert client.get(f'/api/search?q=test&page={page}').status_code == 400
 
 # 专辑必须展开为单集；同源重复单集去重，不同平台的相同 ID 不能互相覆盖。
 episodes = [SimpleNamespace(identifier=str(i)) for i in range(2)]
@@ -104,10 +125,10 @@ def broken_audio():
 
 with app.app.test_client() as client, patch.object(app.REGISTRY, 'get', return_value=entry), \
         patch.object(app.requests, 'get') as get, patch('builtins.open', side_effect=AssertionError('禁止落盘')):
-    first = Mock(status_code=200)
+    first = Mock(status_code=200, headers={})
     first.iter_content.return_value = iter([b'abc', b'def'])
     failed = Mock(status_code=403)
-    partial = Mock(status_code=200)
+    partial = Mock(status_code=200, headers={})
     partial.iter_content.return_value = broken_audio()
     get.side_effect = [first, failed, partial]
     batch_id = 'a' * 32
@@ -160,13 +181,53 @@ with app.app.test_client() as client, patch.object(app.REGISTRY, 'get', return_v
 with app.app.test_client() as client, patch.object(app.REGISTRY, 'get', return_value=None):
     assert client.post('/api/download-batch', data={'tokens': ['expired']}).status_code == 404
 
-# 首块在音频读取前输出，取消下载会关闭上游连接。
-upstream = Mock(status_code=200)
+# 预读首块验证内容，取消下载仍关闭上游连接。
+upstream = Mock(status_code=200, headers={})
 upstream.iter_content.return_value = iter([b'chunk'])
 with patch.object(app.requests, 'get', return_value=upstream):
     stream = app.stream_audio_zip([entry])
     assert next(stream).startswith(b'PK')
-    upstream.iter_content.assert_not_called()
+    upstream.iter_content.assert_called_once()
     stream.close()
     upstream.close.assert_called_once()
 print('ZIP 流式下载、失败清单、请求校验及取消清理检查通过')
+
+entry['source'] = 'ITunesMusicClient'
+for mime, body in [('text/html', b'error'), ('application/octet-stream', b'  <!DOCTYPE html><html>denied</html>'), ('application/json', b'{"error":403}')]:
+    with app.app.test_client() as client, patch.object(app.REGISTRY, 'get', return_value=entry), patch.object(app.requests, 'get') as get:
+        for route in ('download', 'stream'):
+            upstream = Mock(status_code=200, headers={'Content-Type': mime})
+            upstream.iter_content.return_value = iter([body])
+            get.return_value = upstream
+            response = client.get(f'/api/{route}/test')
+            assert response.status_code == 502 and 'Content-Disposition' not in response.headers
+            upstream.close.assert_called_once()
+        upstream = Mock(status_code=200, headers={'Content-Type': mime})
+        upstream.iter_content.return_value = iter([body])
+        get.return_value = upstream
+        response = client.post('/api/download-batch', data={'tokens': ['test']})
+        with zipfile.ZipFile(io.BytesIO(response.data)) as archive:
+            assert archive.namelist() == ['下载失败清单.txt']
+        upstream.close.assert_called_once()
+print('HTML 与 JSON 错误页不会作为单集附件或 ZIP 音频保存')
+
+# 网页取消正在传输的任务：不请求后续单集，关闭当前连接，保留明确的取消说明。
+with patch.object(app.REGISTRY, 'get', return_value=entry), patch.object(app.requests, 'get') as get:
+    upstream = Mock(status_code=200, headers={})
+    upstream.iter_content.return_value = iter([b'first', b'second'])
+    get.return_value = upstream
+    client = app.app.test_client()
+    batch_id = 'c' * 32
+    response = client.post('/api/download-batch', data={'tokens': ['one', 'two'], 'batch_id': batch_id}, buffered=False)
+    cancel = client.post(f'/api/download-batch/{batch_id}/cancel', json={})
+    assert cancel.json['state'] == 'cancelling'
+    with zipfile.ZipFile(io.BytesIO(response.data)) as archive:
+        assert '打包已取消.txt' in archive.namelist()
+        assert '下载失败清单.txt' in archive.namelist()
+    assert get.call_count == 1
+    upstream.close.assert_called_once()
+    assert app.BATCH_PROGRESS[batch_id]['state'] == 'cancelled'
+    assert client.post(f'/api/download-batch/{batch_id}/cancel', json={}).json['state'] == 'cancelled'
+    assert client.post('/api/download-batch/missing/cancel', json={}).status_code == 404
+    assert client.post(f'/api/download-batch/{batch_id}/cancel').status_code == 400
+print('主动取消停止后续下载、关闭连接并生成取消说明检查通过')

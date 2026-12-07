@@ -1,4 +1,4 @@
-// node check_preferences.cjs：验证分类和平台选择在页面重载后恢复。
+// node check_preferences.cjs：验证新页面只采用默认平台，不读取旧选择。
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
@@ -24,26 +24,18 @@ const context = vm.createContext({
     },
   },
 });
-vm.runInContext(code.slice(code.indexOf('function readSearchPreferences()'), code.indexOf('function activeSources()')), context);
+vm.runInContext(code.slice(code.indexOf('async function loadSources()'), code.indexOf('function activeSources()')), context);
 (async () => {
   await context.loadSources();
   assert.deepEqual(boxes.map(box => box.checked), [true, true, true]);
   boxes[0].checked = false;
   boxes[2].checked = false;
-  boxes[2].change();
-  assert.equal(JSON.parse(saved).category, 'audio');
-  boxes = [];
-  await context.loadSources();
   assert.deepEqual(boxes.map(box => box.checked), [false, true, false]);
-  category = 'music';
-  context.saveSearchPreferences();
-  assert.equal(context.readSearchPreferences().category, 'music');
-  assert.deepEqual(JSON.parse(saved).platforms, {qq: false, xi: true, lizhi: false});
-  saved = 'invalid';
   boxes = [];
   await context.loadSources();
   assert.deepEqual(boxes.map(box => box.checked), [true, true, true]);
-  context.localStorage.setItem = () => { throw Error('存储不可用'); };
-  context.saveSearchPreferences();
-  console.log('分类、两类平台勾选恢复及存储不可用检查通过');
+  assert.equal(code.includes('musicdl.searchPreferences'), false);
+  assert.equal(code.includes('musicdl.searchResults'), false);
+  assert.equal(code.includes("match ? 'audio' : 'music'"), true);
+  console.log('新页面默认分类与平台、当前页面选择保留检查通过');
 })().catch(error => { console.error(error); process.exitCode = 1; });
