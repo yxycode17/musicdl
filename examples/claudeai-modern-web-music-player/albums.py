@@ -9,13 +9,39 @@ from musicdl.modules.utils import SongInfo, SongInfoUtils, AudioLinkTester
 
 
 def album_search_client(client):
-    # 只替换本次搜索的专辑解析器，不改变共享客户端或其单集搜索行为。
+    # 只修改本次搜索的副本，专辑和单集都先返回基本信息。
     clone = copy.copy(client)
+    if hasattr(client, '_parsebytrack'):
+        clone._parsebytrack = partial(_capture_tracks, client.source)
     for kind in ('album', 'book', 'podcast'):
         name = '_parseby' + kind
         if hasattr(client, name):
             setattr(clone, name, partial(_capture_albums, client.source, kind))
     return clone
+
+
+def _capture_tracks(source, data, song_infos, **kwargs):
+    if source == 'XimalayaMusicClient':
+        items = data.get('docs', [])
+    elif source == 'QingtingMusicClient':
+        items = [item for item in data['data']['data'] if item.get('type') == 'program']
+    else:
+        items = data or []
+    for raw in items:
+        info = raw.get('voiceInfo') or raw
+        identifier = info.get('voiceId') or info.get('trackId') or info.get('id')
+        title = info.get('title') or info.get('name') or info.get('trackName')
+        if not identifier or not title:
+            continue
+        sheet = (raw.get('voiceExProperty') or {}).get('payPlaySheet') or {}
+        episode = SongInfo(source=source, identifier=str(identifier), song_name=title,
+                           singers=info.get('nickname') or (raw.get('userInfo') or raw.get('podcaster') or {}).get('name'),
+                           album=info.get('album_title') or info.get('albumTitle') or info.get('desc') or sheet.get('payPlaySheetName'),
+                           cover_url=info.get('cover_path') or info.get('cover') or info.get('imageUrl'),
+                           duration=SongInfoUtils.seconds2hms(info.get('duration')) if info.get('duration') else None,
+                           raw_data={'search': raw})
+        episode.web_episode = {'raw': raw, 'kind': 'track'}
+        song_infos.append(episode)
 
 
 def _capture_albums(source, kind, data, song_infos, **kwargs):
@@ -62,7 +88,7 @@ def parent_album(track):
     elif source == 'QingtingMusicClient':
         identifier = parse_qs(urlparse(raw.get('url') or '').query).get('channel_id', [None])[0]
     elif source == 'LizhiMusicClient':
-        identifier = (raw.get('voiceExProperty') or {}).get('payPlaySheet', {}).get('payPlaySheetId')
+        identifier = ((raw.get('voiceExProperty') or {}).get('payPlaySheet') or {}).get('payPlaySheetId')
     if not identifier or not str(identifier).isdigit():
         return None
     album = SongInfo(source=source, identifier=str(identifier), song_name=track.album or '专辑',
@@ -144,6 +170,7 @@ def list_episodes(client, album):
             enclosure = item.find('enclosure')
             tracks.append({'id': f'{identifier}-{index}', 'title': item.findtext('title') or f'第 {index} 集',
                            'audio_url': enclosure.get('url') if enclosure is not None else '',
+                           'file_size': enclosure.get('length') if enclosure is not None else None,
                            'duration_text': item.findtext('{http://www.itunes.com/dtds/podcast-1.0.dtd}duration') or ''})
         note = '仅含当前公开单集，可能不含历史内容。'
     else:
@@ -172,6 +199,8 @@ def resolve_episode(client, episode):
         parsers = [client._parsewithofficialapiv2, client._parsewithofficialapiv1]
         if getattr(client, 'default_search_cookies', None):
             parsers.reverse()
+        if episode.web_episode['kind'] == 'track':
+            parsers.append(client._parsewithtelecomapi)
         result = None
         for parser in parsers:
             try:

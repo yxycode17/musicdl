@@ -37,6 +37,9 @@ with app.app.test_client() as client:
     assert html.find(id='searchStatus').find_parent('main')
     assert not html.find(id='searchStatus').has_attr('aria-live')
     assert html.find(id='searchAnnouncement')['role'] == 'status'
+    assert html.find(id='playbackError')['role'] == 'status'
+    assert not html.find(id='playbackStatus').has_attr('role')
+    assert not html.find(id='albumNote').has_attr('role')
     assert not html.find(id='batchDetails').has_attr('aria-live')
     for landmark_id in ('sourceFilters', 'player', 'batchPanel'):
         region = html.find('section', id=landmark_id)
@@ -53,11 +56,29 @@ with app.app.test_client() as client:
     assert [s['id'] for s in sources[:2]] == ['QQMusicClient', 'KuwoMusicClient']
     assert html.find(id='volTrack')['value'] == '100'
     assert html.find(id='volTrack')['aria-label'] == '音量'
-    assert not html.find(id='volTrack').has_attr('aria-keyshortcuts')
-    assert not html.find(id='volTrack').has_attr('aria-describedby')
-    help_panel = html.find('details', id='hotkeyHelp')
-    assert help_panel and len(help_panel.select('tbody tr')) == 5
-    assert len(help_panel.select('th[scope="row"]')) == 5
+    assert not html.find(id='hotkeyHelp')
+    menu = html.find(id='trackMenu')
+    assert menu['role'] == 'menu' and menu.has_attr('hidden')
+    assert [item.get_text() for item in menu.select('[role="menuitem"]')] == ['加入播放队列', '下载']
+    assert menu.find(id='trackDownload').has_attr('download')
+    more = html.select_one('#player #playerMore')
+    assert more['aria-haspopup'] == 'menu' and more['aria-controls'] == 'trackMenu'
+    assert more['aria-disabled'] == 'true' and more['aria-expanded'] == 'false'
+    assert not html.select('#player :is(input,select,button):is([hidden],[disabled],[aria-hidden="true"])')
+    assert html.find(id='queueOpen')['aria-controls'] == 'queueDialog'
+    assert html.find('dialog', id='queueDialog').find('ol', id='queueList')
+    for control, keys, hints in [
+        ('searchInput', 'S', ['S']),
+        ('queueOpen', 'Q', ['Q']),
+        ('playBtn', 'P Space', ['P', '空格']),
+        ('prevBtn', 'Control+ArrowLeft', ['Ctrl+←']),
+        ('nextBtn', 'Control+ArrowRight', ['Ctrl+→']),
+        ('seekTrack', 'ArrowLeft ArrowRight', ['← 快退 5 秒', '→ 快进 5 秒']),
+        ('volTrack', 'Control+ArrowUp Control+ArrowDown', ['Ctrl+↑', 'Ctrl+↓']),
+    ]:
+        element = html.find(id=control)
+        assert element['aria-keyshortcuts'] == keys
+        assert all(hint in element['title'] for hint in hints)
     assert [s['id'] for s in sources if s['default'] and s['group'] == 'music'] == ['QQMusicClient', 'KuwoMusicClient']
     assert [s['id'] for s in sources if s['group'] == 'audio'] == ['XimalayaMusicClient', 'LizhiMusicClient', 'QingtingMusicClient', 'LRTSMusicClient', 'ITunesMusicClient']
     assert all(s['default'] for s in sources if s['group'] == 'audio')

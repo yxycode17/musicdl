@@ -25,14 +25,27 @@ button{font-family:inherit;cursor:pointer;border:none;background:none;color:inhe
 :is(button,a,input,[tabindex]):focus-visible{outline:3px solid var(--mint);outline-offset:3px}
 :is(select,textarea):focus-visible{outline:3px solid var(--mint);outline-offset:3px}
 #accountsOpen{padding:10px;border:1px solid var(--muted);border-radius:8px;white-space:nowrap}
-#accountsDialog{margin:auto;width:min(580px,94vw);max-height:90vh;padding:24px;overflow:auto;background:var(--ink-2);color:var(--text);border:1px solid var(--muted);border-radius:12px}
-#accountsDialog::backdrop{background:rgba(0,0,0,.65)}
+dialog{margin:auto;width:min(580px,94vw);max-height:90vh;padding:24px;overflow:auto;background:var(--ink-2);color:var(--text);border:1px solid var(--muted);border-radius:12px}
+dialog::backdrop{background:rgba(0,0,0,.65)}
+#queueDialog{width:min(680px,94vw);padding:0 18px 16px}
+#queueDialog header,.queue-row{display:flex;align-items:center;gap:8px;padding:12px 0}
+#queueDialog header{position:sticky;top:0;background:var(--ink-2);z-index:1}
+#queueTitle{font-size:18px;margin-right:auto}
+#queueList{padding-left:2em}
+#queueList li{border-top:1px solid var(--line-2);scroll-margin-top:70px}
+#queueDialog button,#queueOpen{border-radius:7px;background:var(--ink-4);padding:8px;white-space:nowrap}
+#queueDialog .queue-play{flex:1;min-width:0;text-align:left;overflow-wrap:anywhere;white-space:normal;background:none}
+.queue-play small{display:block;color:var(--muted);margin-top:4px}
+.queue-play[aria-current],#queueDialog button:hover,#queueOpen:hover{color:var(--mint)}
+.queue-play[aria-current]{font-weight:700}
+#queueDialog [aria-disabled="true"]{opacity:.5;cursor:default}
+#queueEmpty{color:var(--muted);padding:16px 0}
 #accountsDialog :is(p,form,section){margin:12px 0}
 #accountsDialog :is(label,small){display:block;margin:8px 0}
 #accountsDialog :is(input,select,textarea){width:100%;padding:10px;background:var(--ink);color:var(--text);border:1px solid var(--muted);border-radius:6px;font:inherit}
 #accountsDialog button{padding:9px 12px;background:var(--mint);color:var(--ink);border-radius:6px;margin:6px 0}
 #accountQrImage{display:block;background:white;max-width:100%;object-fit:contain}
-button:disabled{cursor:default;opacity:.5}
+button:disabled,.player [aria-disabled="true"]{cursor:default;opacity:.5}
 svg{pointer-events:none}
 ::-webkit-scrollbar{width:10px;height:10px}
 ::-webkit-scrollbar-thumb{background:var(--ink-4);border-radius:10px;border:3px solid transparent;background-clip:content-box}
@@ -89,11 +102,6 @@ body{display:grid;grid-template-areas:"header" "filters" "downloads" "results" "
 .chip input{width:17px;height:17px;accent-color:var(--mint);cursor:pointer}
 .chip:has(input:checked){color:var(--mint)}
 .sourcebar{flex-wrap:wrap}
-#hotkeyHelp table{border-collapse:collapse;margin:12px 0}
-#hotkeyHelp :is(th,td){padding:6px 16px 6px 0;text-align:left}
-#hotkeyHelp caption{text-align:left;font-weight:600;margin-bottom:8px}
-#hotkeyHelp kbd{font-family:var(--font-m)}
-#hotkeyHelp p{max-width:48rem;line-height:1.6}
 #searchStatus{font-size:16px;margin:12px 0;display:flex;align-items:center;gap:8px}
 #searchStatus[hidden]{display:none}
 #searchStatus .spin{width:11px;height:11px;border:2px solid var(--line-2);border-top-color:var(--coral);
@@ -154,6 +162,12 @@ body{display:grid;grid-template-areas:"header" "filters" "downloads" "results" "
   display:grid;place-items:center;transition:all .14s}
 .r-act button:hover,.r-act a:hover{background:var(--ink-4)}
 .r-act .a-play:hover{background:var(--grad);color:#1a1020}
+.r-act .a-more,.player .a-more{font-size:20px;line-height:1;padding-bottom:8px}
+#trackMenu{position:fixed;z-index:10;padding:5px;min-width:154px;border:1px solid var(--muted-2);
+  border-radius:12px;background:var(--ink-2);box-shadow:0 8px 28px rgba(0,0,0,.4)}
+#trackMenu [role="menuitem"]{display:block;width:100%;text-align:left;padding:10px 14px;border-radius:7px;
+  text-decoration:none;font-size:14px;color:var(--text)}
+#trackMenu [role="menuitem"]:is(:hover,:focus){background:var(--ink-4);color:var(--mint)}
 
 /* ---------- placeholder ---------- */
 .placeholder{display:flex;flex-direction:column;align-items:center;justify-content:center;
@@ -185,12 +199,12 @@ body{display:grid;grid-template-areas:"header" "filters" "downloads" "results" "
 .np-text{min-width:0}
 .np-title{font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .np-artist{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px}
-.np-lyric-btn{width:30px;height:30px;border-radius:8px;border:1px solid var(--line);
+.np-action{width:30px;height:30px;border-radius:8px;border:1px solid var(--line);
   font-family:var(--font-d);font-size:13px;color:var(--muted);flex-shrink:0;transition:all .15s}
-.np-lyric-btn:hover,.np-lyric-btn.on{color:var(--text);border-color:var(--coral);background:rgba(255,107,157,.12)}
+.np-action:hover,.np-action[aria-expanded="true"]{color:var(--text);border-color:var(--coral);background:rgba(255,107,157,.12)}
 
 .np-center{display:flex;flex-direction:column;align-items:center;gap:9px}
-.transport{display:flex;align-items:center;gap:16px}
+.transport{display:flex;align-items:center;gap:10px}
 #playMode{font:inherit;color:var(--text);background:var(--ink);border:1px solid var(--muted);border-radius:6px;padding:6px}
 .t-btn{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;color:var(--muted);transition:all .14s}
 .t-btn:hover{color:var(--text);transform:scale(1.08)}
@@ -202,7 +216,7 @@ body{display:grid;grid-template-areas:"header" "filters" "downloads" "results" "
 .seek-track{flex:1;min-width:0;height:24px;accent-color:var(--mint);cursor:pointer}
 
 .np-right{display:flex;align-items:center;gap:18px;justify-content:flex-end}
-.viz{width:220px;height:44px}
+.viz{width:220px;min-width:0;height:44px}
 .vol{display:flex;align-items:center;gap:8px;color:var(--muted)}
 .vol-track{width:90px;height:24px;accent-color:var(--mint);cursor:pointer}
 
@@ -229,12 +243,15 @@ body{display:grid;grid-template-areas:"header" "filters" "downloads" "results" "
   border:1px solid var(--line-2);opacity:0;pointer-events:none;transition:all .3s;z-index:20;box-shadow:0 10px 30px rgba(0,0,0,.4)}
 .toast.show{opacity:1;transform:translateX(-50%)}
 
-@media (max-width:880px){
+@media (max-width:950px){
   body{display:block;height:auto;min-height:100vh;overflow:auto}
   .topbar{flex-wrap:wrap;padding:16px;gap:16px}
   .search{flex-basis:100%;margin:0;max-width:none}
   .sourcebar{padding:0 16px 16px}
   .player{grid-template-columns:minmax(0,1fr);padding:16px;gap:16px}
+  .transport{flex-wrap:wrap;justify-content:center}
+  .queue-row{flex-wrap:wrap}
+  #queueDialog .queue-play{flex-basis:100%}
   .np-right{justify-content:flex-start}
   .viz{display:none}
   .results-wrap{max-height:65vh;min-height:180px}

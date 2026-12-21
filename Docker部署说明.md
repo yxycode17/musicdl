@@ -1,14 +1,21 @@
 # Linux amd64 / arm64 镜像
 
-镜像名称：`yxy2099/musicdl:v2.4` 和 `yxy2099/musicdl:latest`，两个标签指向同一个多架构索引，包含 `linux/amd64` 和 `linux/arm64`。Docker 按宿主机架构自动选择，DS224+ 使用 amd64，Apple 芯片 Mac 使用 arm64。包含当前网页版修改、Python 3.13、锁定版本的 Python 依赖、Node.js 和 FFmpeg。
+本地构建生成 `yxy2099/musicdl:v2.5.1-amd64` 和 `yxy2099/musicdl:v2.5.1-arm64`，包含网页版、Python 3.13、锁定版本的 Python 依赖、Node.js 和 FFmpeg。发布后，`yxy2099/musicdl:v2.5.1` 和 `yxy2099/musicdl:latest` 指向同一个多架构索引。Docker 按宿主机架构自动选择，DS224+ 使用 amd64，Apple 芯片 Mac 使用 arm64。
 
 ## 构建
 
 在项目根目录执行，Apple 芯片 Mac 同样适用。当前 Mac 使用经典镜像存储，先分别构建并载入两个架构，发布时合并标签：
 
 ```sh
-docker buildx build --platform linux/amd64 --load -t yxy2099/musicdl:v2.4-amd64 .
-docker buildx build --platform linux/arm64 --load -t yxy2099/musicdl:v2.4-arm64 .
+docker buildx build --platform linux/amd64 --load -t yxy2099/musicdl:v2.5.1-amd64 .
+docker buildx build --platform linux/arm64 --load -t yxy2099/musicdl:v2.5.1-arm64 .
+```
+
+要在 Mac 上把两个架构合并到同一个本地 OCI 镜像包，使用支持多架构的 Buildx 构建器执行以下命令。经典镜像存储中仍会显示两个单架构标签，合并后的索引保存在镜像包内。
+
+```sh
+docker buildx build --platform linux/amd64,linux/arm64 --provenance=false --output type=oci,dest=musicdl-v2.5.1.oci.tar -t yxy2099/musicdl:v2.5.1 .
+shasum -a 256 musicdl-v2.5.1.oci.tar > musicdl-v2.5.1.oci.tar.sha256
 ```
 
 若依赖下载较慢，可追加 `--build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple --build-arg DEBIAN_MIRROR=mirrors.tuna.tsinghua.edu.cn`。
@@ -37,7 +44,7 @@ docker run -d --name musicdl --restart unless-stopped -p 9000:5000 yxy2099/music
 
 ## 自定义数据目录
 
-容器 `/data` 存放 musicdl 运行日志、缓存和工作目录，不用于保存网页下载的音乐。默认使用 Docker 命名卷 `musicdl-data`。
+容器 `/data` 存放 musicdl 运行日志、缓存、工作目录和播放队列，不用于保存网页下载的音乐。默认使用 Docker 命名卷 `musicdl-data`。队列保存在 `/data/queues`，重建容器时保留数据卷和浏览器的 `musicdl_queue` Cookie 即可恢复。
 
 网页平台登录凭据保存在 `/data/accounts/accounts.json`。在 DSM 中将同一个宿主机目录持续挂载到 `/data`，更新或重建容器时即可保留账号；只有浏览器缓存不能持久化服务器账号。目录需允许容器用户写入。账号凭据不打包进镜像，备份 `/data` 时也应保护这份凭据文件。网页提供喜马拉雅扫码、蜻蜓 FM 手机号密码以及四个有声平台的 Cookie 导入；所有访问者共用账号，平台登录不替代网站自身访问控制。
 
@@ -59,21 +66,21 @@ MUSICDL_GID=10001
 ## 导出到其他机器
 
 ```sh
-docker save -o musicdl-linux-amd64.tar yxy2099/musicdl:v2.4-amd64
+docker save -o musicdl-linux-amd64.tar yxy2099/musicdl:v2.5.1-amd64
 ```
 
-在目标 Linux amd64 机器执行 `docker load -i musicdl-linux-amd64.tar`，然后将 Compose 的 `image` 改为 `yxy2099/musicdl:v2.4-amd64`。arm64 可按同样方式导出和导入对应架构标签。
+在目标 Linux amd64 机器执行 `docker load -i musicdl-linux-amd64.tar`，然后将 Compose 的 `image` 改为 `yxy2099/musicdl:v2.5.1-amd64`。arm64 可按同样方式导出和导入对应架构标签。
 
 构建过程会运行 `check_local.py`、`check_albums.py`、`check_accounts.py` 和 `check_search.py`，检查搜索兼容性、专辑目录、浏览器流式下载及账号持久化。依赖锁文件为 `requirements-web.lock`。
 
 ## Docker Hub
 
-拉取固定版本：`docker pull yxy2099/musicdl:v2.4`；拉取最新版本：`docker pull yxy2099/musicdl:latest`。
+发布后可拉取固定版本：`docker pull yxy2099/musicdl:v2.5.1`；拉取最新版本：`docker pull yxy2099/musicdl:latest`。
 
 在 Mac 本机终端执行发布脚本（使用 Docker Desktop 已登录的凭据）：
 
 ```sh
-sh /Users/yuxiyang/MusicDL-v2.4/publish-v2.4.sh
+sh /Users/yuxiyang/MusicDL-v2.5.1/publish-v2.5.1.sh
 ```
 
-脚本先推送 `v2.4-amd64` 和 `v2.4-arm64`，全部成功后才创建统一的 `v2.4` 和 `latest` 多架构标签。仅在 Docker Desktop 中分别推送两个架构镜像不会自动合并；仍需运行脚本中的 `docker buildx imagetools create`。可重复运行脚本，已上传的层会复用。完成发布后再在 NAS 拉取 `v2.4` 或 `latest`；构建本地架构标签不会更新远程 `latest`。
+脚本先推送 `v2.5.1-amd64` 和 `v2.5.1-arm64`，全部成功后才创建统一的 `v2.5.1` 和 `latest` 多架构标签。仅在 Docker Desktop 中分别推送两个架构镜像不会自动合并；仍需运行脚本中的 `docker buildx imagetools create`。可重复运行脚本，已上传的层会复用。完成发布后再在 NAS 拉取 `v2.5.1` 或 `latest`；构建本地架构标签不会更新远程 `latest`。

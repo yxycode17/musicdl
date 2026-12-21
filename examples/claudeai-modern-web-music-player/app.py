@@ -2,12 +2,7 @@
 Function:
     A modern web-based music search / download / player powered by musicdl.
 
-    The hard, slow part of musicdl is search: for every track it resolves the real
-    audio URL (network round-trips), which is why a naive blocking call feels frozen.
-    This server never blocks on that. It drives musicdl's per-result `_search` itself,
-    watches the shared result list grow, and streams every track to the browser the
-    instant it is resolved (Server-Sent Events). A per-source watchdog abandons any
-    source that hangs, so one stuck platform can never freeze the whole UI.
+    多平台并行搜索，通过 SSE 返回曲目信息。搜索、播放和下载共享音频解析结果。
 
 Author:
     Built on top of CharlesPikachu/musicdl.
@@ -22,14 +17,20 @@ import requests
 import io
 import zipfile
 import copy
+import re
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from itertools import chain
 from urllib.parse import quote
 from pathvalidate import sanitize_filename
 from flask import Flask, request, Response, jsonify, send_from_directory, send_file, stream_with_context
-from musicdl.modules.utils import SongInfo, SongInfoUtils, AudioLinkTester
+from werkzeug.http import generate_etag
+from musicdl.modules.utils import SongInfo
 
 from musicdl import musicdl
 from albums import album_search_client, list_episodes, resolve_episode, parent_album
+from music_search import RESULT_PATHS, display_size, search_songs, resolve_song
 from accounts import AccountStore, AccountClientLog, ACCOUNT_SOURCES, register_account_routes
 
 
@@ -38,7 +39,10 @@ from accounts import AccountStore, AccountClientLog, ACCOUNT_SOURCES, register_a
 # ---------------------------------------------------------------------------
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(HERE, 'static')
-ACCOUNTS = AccountStore(os.environ.get('MUSICDL_DATA_DIR', HERE))
+DATA_DIR = Path(os.environ.get('MUSICDL_DATA_DIR', HERE))
+ACCOUNTS = AccountStore(DATA_DIR)
+QUEUE_DIR = DATA_DIR / 'queues'
+QUEUE_LOCK = threading.Lock()
 
 # Kuwo and QQ are enabled by default; other sources can be selected in the UI.
 SUPPORTED_SOURCES = {
@@ -59,6 +63,8 @@ SOURCE_ORDER = list(SUPPORTED_SOURCES)
 
 SEARCH_SIZE_PER_SOURCE = 20      # 每个平台每页的候选数量（部分有声接口有自己的页大小）。
 PER_SOURCE_TIMEOUT = 35          # seconds before a hanging source is abandoned
+PREPARE_WAIT = 3                 # 每页共享的解析等待时间，不按曲目累加。
+PREPARE_POOL = ThreadPoolExecutor(max_workers=10)
 RESULT_EXT_TO_MIME = {
     'mp3': 'audio/mpeg', 'flac': 'audio/flac', 'wav': 'audio/wav',
     'm4a': 'audio/mp4', 'aac': 'audio/aac', 'ape': 'audio/x-ape', 'ogg': 'audio/ogg',
@@ -101,7 +107,7 @@ MANAGER = ClientManager()
 
 
 # ---------------------------------------------------------------------------
-# in-memory registry: token -> resolved track (so play/download need no re-search)
+# 搜索、播放和下载通过同一个 token 共享曲目信息和解析结果。
 # ---------------------------------------------------------------------------
 class TrackRegistry:
     def __init__(self):
@@ -137,27 +143,26 @@ class TrackRegistry:
 REGISTRY = TrackRegistry()
 
 
-def resolved_entry(entry):
-    if any(hasattr(entry['song_info'], attr) for attr in ('web_episode', 'web_youtube')):
+def needs_resolution(song):
+    return hasattr(song, 'web_episode') or hasattr(song, 'web_music')
+
+
+def resolved_entry(entry, *, preview=False):
+    if needs_resolution(entry['song_info']):
         with entry['lock']:
             if not entry.get('resolved'):
                 old = entry['song_info']
+                entry['original'] = old
                 client = MANAGER.client(entry['source'])
-                if hasattr(old, 'web_youtube'):
-                    try:
-                        song = client._parsewithofficialapiv1(search_result=old.web_youtube, request_overrides={})
-                    except Exception:
-                        song = SongInfo(source=client.source)
-                    if not song.with_valid_download_url or song.ext not in AudioLinkTester.VALID_AUDIO_EXTS:
-                        song = client._parsewiththirdpartapis(search_result=old.web_youtube, request_overrides={})
-                    if not song.with_valid_download_url or song.ext not in AudioLinkTester.VALID_AUDIO_EXTS:
-                        raise ValueError('YouTube 音频解析暂不可用')
-                else:
-                    song = resolve_episode(client, old)
-                song.song_name, song.singers, song.album = old.song_name, old.singers, old.album
-                entry['song_info'] = song
+                song = resolve_song(client, old.web_music, preview=preview) if hasattr(old, 'web_music') else resolve_episode(client, old)
+                song.song_name = old.song_name or song.song_name
+                song.singers = old.singers or song.singers
+                song.album = old.album or song.album
+                song.cover_url = old.cover_url or song.cover_url
+                song.duration = song.duration or old.duration
                 entry['headers'].update(song.default_download_headers or {})
                 entry['cookies'].update(song.default_download_cookies or {})
+                entry['song_info'] = song
                 entry['resolved'] = True
     return entry
 
@@ -179,7 +184,7 @@ def _track_payload(song_info, token):
     return {
         'token': token,
         'identifier': s(song_info.identifier),
-        'needs_resolution': hasattr(song_info, 'web_episode') or hasattr(song_info, 'web_youtube'),
+        'needs_resolution': needs_resolution(song_info),
         'kind': 'album' if hasattr(song_info, 'web_album') else 'track',
         'album_token': token if hasattr(song_info, 'web_album') else None,
         'source': SUPPORTED_SOURCES.get(s(song_info.source), {}).get('short', s(song_info.source)),
@@ -188,7 +193,7 @@ def _track_payload(song_info, token):
         'singers': s(song_info.singers) or '未知艺人',
         'album': s(song_info.album),
         'ext': ext,
-        'file_size': s(song_info.file_size),
+        'file_size': display_size(song_info),
         'duration': s(song_info.duration),
         'cover_url': s(song_info.cover_url),
         'has_lyric': bool(getattr(song_info, 'lyric', None)),
@@ -223,11 +228,39 @@ def search_stream(keyword, sources, page=1):
     seen_identifiers = set()
     seen_lock = threading.Lock()
     active = {'n': 0}
+    prepare_until = time.monotonic() + PREPARE_WAIT
 
     def emit(event, data):
         out.put(f'event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n')
 
     def run_source(source):
+        pending = deque()
+
+        def send_first():
+            payload, future = pending.popleft()
+            if future:
+                try:
+                    entry = future.result(timeout=max(0, prepare_until - time.monotonic()))
+                    info = _track_payload(entry['song_info'], payload['token'])
+                    for key in ('ext', 'lossless', 'duration', 'has_lyric'):
+                        payload[key] = info[key]
+                    payload['needs_resolution'] = False
+                    payload['file_size'] = info['file_size'] or payload['file_size']
+                except TimeoutError:
+                    # 已经开始的请求继续完成，点播时复用同一个条目。
+                    future.cancel()
+                except Exception:
+                    payload['preview_failed'] = True
+            emit('result', payload)
+
+        def prepare(_event, payload):
+            future = None
+            if payload['needs_resolution'] and time.monotonic() < prepare_until:
+                future = PREPARE_POOL.submit(resolved_entry, REGISTRY.get(payload['token']), preview=True)
+            pending.append((payload, future))
+            if len(pending) >= 5 or not future:
+                send_first()
+
         try:
             client = MANAGER.client(source)
             progress = _NullProgress()
@@ -251,14 +284,18 @@ def search_stream(keyword, sources, page=1):
             cursors = [0] * len(buckets)
             count = 0
             while True:
-                drained = _drain(buckets, cursors, source, seen_identifiers, seen_lock, emit)
+                drained = _drain(buckets, cursors, source, seen_identifiers, seen_lock, prepare)
                 count += drained
+                while pending and (not pending[0][1] or pending[0][1].done() or time.monotonic() >= prepare_until):
+                    send_first()
                 alive = any(t.is_alive() for t in threads)
                 if not alive or time.time() > deadline:
                     break
                 time.sleep(0.12)
             # final flush of anything that landed at the very end
-            count += _drain(buckets, cursors, source, seen_identifiers, seen_lock, emit)
+            count += _drain(buckets, cursors, source, seen_identifiers, seen_lock, prepare)
+            while pending:
+                send_first()
             timed_out = any(t.is_alive() for t in threads)
             emit('source_done', {'source': source, 'count': count, 'timed_out': timed_out})
         except Exception as err:
@@ -293,6 +330,9 @@ def search_stream(keyword, sources, page=1):
 
 def _safe_search(client, keyword, url, bucket, progress):
     try:
+        if client.source in RESULT_PATHS:
+            bucket.extend(search_songs(client, url))
+            return
         if client.source == 'YouTubeMusicClient':
             results = []
             for method in ('ytmusicapi', 'rapidapi'):
@@ -316,7 +356,7 @@ def _safe_search(client, keyword, url, bucket, progress):
                                 singers=result.get('author') or ', '.join(a.get('name', '') for a in result.get('artists', []) or []),
                                 album=album.get('name', '') if isinstance(album, dict) else album,
                                 cover_url=cover, duration=result.get('duration') or result.get('length') or '')
-                song.web_youtube = result
+                song.web_music = result
                 bucket.append(song)
             return
         if isinstance(getattr(client, 'source', None), str) and SUPPORTED_SOURCES.get(client.source, {}).get('group') == 'audio':
@@ -388,6 +428,78 @@ def api_sources():
     ])
 
 
+@app.route('/api/queue', methods=['GET', 'PUT'])
+def api_queue():
+    # 浏览器只提交本服务发放的 token，恢复播放所需的原始记录始终留在服务端。
+    key = request.cookies.get('musicdl_queue', '')
+    if not re.fullmatch('[0-9a-f]{32}', key):
+        if request.method != 'GET':
+            return jsonify(error='未能识别播放队列，请允许本站 Cookie 后刷新'), 409
+        key = uuid.uuid4().hex
+    path = QUEUE_DIR / f'{key}.json'
+    if request.method == 'GET':
+        tracks = []
+        try:
+            with QUEUE_LOCK:
+                content = path.read_bytes() if path.exists() else b'[]'
+            records = json.loads(content)
+            if not isinstance(records, list):
+                raise ValueError()
+            for record in records:
+                song = SongInfo.fromdict(record)
+                if song.source not in SUPPORTED_SOURCES or not song.identifier:
+                    raise ValueError()
+                if 'web_episode' in record:
+                    song.web_episode = record['web_episode']
+                else:
+                    song.web_music = record['web_music']
+                tracks.append(_track_payload(song, REGISTRY.add(song, song.source)))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return jsonify(error='播放队列读取失败，已保留原文件'), 500
+        response = jsonify(tracks)
+    else:
+        if not request.is_json or (request.content_length or 0) > 1024 * 1024:
+            return jsonify(error='队列请求格式无效或过大'), 400
+        tokens = request.get_json(silent=True)
+        if not isinstance(tokens, list) or not all(isinstance(t, str) for t in tokens) or len(set(tokens)) != len(tokens):
+            return jsonify(error='无效的播放队列'), 400
+        records = []
+        for token in tokens:
+            entry = REGISTRY.get(token)
+            if not entry:
+                return jsonify(error='队列中有过期曲目，请刷新后重试'), 409
+            song = entry.get('original', entry['song_info'])
+            if not needs_resolution(song):
+                return jsonify(error='只能加入歌曲和单集'), 400
+            records.append({k: getattr(song, k) for k in (
+                'source', 'identifier', 'song_name', 'singers', 'album', 'cover_url', 'duration',
+                'web_episode' if hasattr(song, 'web_episode') else 'web_music')})
+        try:
+            content = json.dumps(records, ensure_ascii=False).encode('utf-8')
+            with QUEUE_LOCK:
+                previous = path.read_bytes() if path.exists() else b'[]'
+                if not request.if_match.contains(generate_etag(previous)):
+                    return jsonify(error='其他页面已修改队列，本次未保存，请刷新后重试'), 412
+                if records:
+                    QUEUE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    temp = path.with_suffix(f'.{uuid.uuid4().hex}.tmp')
+                    try:
+                        temp.write_bytes(content)
+                        temp.replace(path)
+                    finally:
+                        temp.unlink(missing_ok=True)
+                else:
+                    path.unlink(missing_ok=True)
+        except (OSError, TypeError, ValueError):
+            return jsonify(error='播放队列保存失败，请检查数据目录'), 500
+        response = jsonify(ok=True)
+    response.set_etag(generate_etag(content))
+    response.set_cookie('musicdl_queue', key, max_age=365 * 86400, path='/api/queue',
+                        httponly=True, samesite='Strict', secure=request.is_secure)
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
 @app.route('/api/search')
 def api_search():
     keyword = (request.args.get('q') or '').strip()
@@ -440,10 +552,11 @@ def api_prepare(token):
     if hasattr(entry['song_info'], 'web_album'):
         return jsonify(error='请先选择单集'), 400
     try:
-        resolved_entry(entry)
+        resolved_entry(entry, preview=request.args.get('preview') == '1')
     except Exception:
         return jsonify(error='解析失败，请重试或检查账号权限'), 502
-    return jsonify(ok=True)
+    info = _track_payload(entry['song_info'], token)
+    return jsonify(ok=True, file_size=info['file_size'], duration=info['duration'], lossless=info['lossless'])
 
 
 @app.route('/api/stream/<token>')

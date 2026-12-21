@@ -20,6 +20,26 @@ for source, kind, data in fixtures:
     assert not results[0].download_url
     captured[source] = results[0]
 
+for source, data in [
+    ('XimalayaMusicClient', {'docs': [{'id': 2, 'title': '单集', 'album_id': 1, 'size64': 1048576}]}),
+    ('QingtingMusicClient', {'data': {'data': [{'type': 'banner'}, {'type': 'program', 'id': 2, 'title': '单集',
+                            'url': 'qingtingfm://app.qingting.fm/playingview?channel_id=1&program_id=2'}]}}),
+    ('LizhiMusicClient', [{'voiceInfo': {'voiceId': 2, 'name': '单集'},
+                           'voiceExProperty': {'payPlaySheet': {'payPlaySheetId': 1}}}]),
+]:
+    results = []
+    client = Mock(source=source)
+    albums.album_search_client(client)._parsebytrack(data, song_infos=results)
+    assert len(results) == 1 and results[0].identifier == '2'
+    assert albums.parent_album(results[0]).identifier == '1'
+    assert app.needs_resolution(results[0]) and not results[0].download_url
+    if source == 'XimalayaMusicClient':
+        assert app._track_payload(results[0], 'test')['file_size'] == '1 MB'
+    client._parsewithofficialapiv1.assert_not_called()
+    client._parsewithofficialapiv1.return_value = albums.SongInfo(ext='mp3', downloaded_contents=b'ID3')
+    assert albums.resolve_episode(client, results[0]).downloaded_contents == b'ID3'
+    client._parsewithofficialapiv1.assert_called_once()
+
 album = captured['XimalayaMusicClient']
 client = Mock(source='XimalayaMusicClient')
 pages = [{'data': {'list': [{'id': 11, 'title': '第一集'}], 'maxPageId': 2}},
@@ -50,11 +70,12 @@ album.web_album['raw']['tracks'] = 3
 with patch.object(albums, '_json', side_effect=pages):
     assert '不完整' in albums.list_episodes(client, album)[1]
 
-rss = b'<rss><channel><item><title>one</title><enclosure url="https://example.com/1.mp3"/></item><item><title>two</title></item></channel></rss>'
+rss = b'<rss><channel><item><title>one</title><enclosure url="https://example.com/1.mp3" length="2097152"/></item><item><title>two</title></item></channel></rss>'
 rss_client = Mock(source='ITunesMusicClient')
 rss_client.get.return_value = Mock(content=rss)
 itunes_tracks, note = albums.list_episodes(rss_client, captured['ITunesMusicClient'])
 assert len(itunes_tracks) == 2 and '历史' in note  # 无音频地址的目录项也不隐藏。
+assert [app.display_size(t) for t in itunes_tracks] == ['2 MB', '']
 
 fake_client = SimpleNamespace(default_download_headers={}, default_download_cookies={})
 with patch.object(app.MANAGER, 'client', return_value=fake_client), \

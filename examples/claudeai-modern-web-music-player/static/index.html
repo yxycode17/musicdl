@@ -26,7 +26,7 @@
   <form class="search" id="searchForm" autocomplete="off" role="search" aria-label="搜索音乐或有声内容">
     <label class="sr-only" for="searchInput">搜索关键词</label>
     <svg class="search-icon" viewBox="0 0 24 24" width="18" height="18"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><line x1="16.5" y1="16.5" x2="21" y2="21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-    <input id="searchInput" type="text" placeholder="搜索歌曲、艺人…" spellcheck="false">
+    <input id="searchInput" type="text" placeholder="搜索歌曲、艺人…" spellcheck="false" title="聚焦搜索框并选中关键词（S）" aria-keyshortcuts="S">
     <button type="submit" id="searchBtn">搜索</button>
   </form>
   <button id="accountsOpen" type="button" aria-haspopup="dialog" aria-controls="accountsDialog">平台账号</button>
@@ -77,21 +77,6 @@
     <label><input type="radio" name="category" value="audio"> 有声</label>
   </fieldset>
   <span class="sourcebar-label">可多选，改选后重新搜索</span>
-  <details id="hotkeyHelp">
-    <summary>快捷键说明</summary>
-    <table>
-      <caption>播放器快捷键</caption>
-      <thead><tr><th scope="col">操作</th><th scope="col">快捷键</th></tr></thead>
-      <tbody>
-        <tr><th scope="row">播放 / 暂停</th><td><kbd>P</kbd></td></tr>
-        <tr><th scope="row">上一首</th><td><kbd class="hotkey-modifier">Ctrl</kbd> + <kbd>←</kbd></td></tr>
-        <tr><th scope="row">下一首</th><td><kbd class="hotkey-modifier">Ctrl</kbd> + <kbd>→</kbd></td></tr>
-        <tr><th scope="row">音量增加 5%</th><td><kbd class="hotkey-modifier">Ctrl</kbd> + <kbd>↑</kbd></td></tr>
-        <tr><th scope="row">音量减少 5%</th><td><kbd class="hotkey-modifier">Ctrl</kbd> + <kbd>↓</kbd></td></tr>
-      </tbody>
-    </table>
-    <p>先选择歌曲播放。输入框、下拉框和账号设置中不触发。可取消“启用快捷键”。</p>
-  </details>
   <div id="chips">
     <div class="chips" id="musicSources" role="group" aria-label="音乐平台"></div>
     <div class="chips" id="audioSources" role="group" aria-label="有声平台" hidden></div>
@@ -118,7 +103,7 @@
   <section id="albumView" aria-labelledby="albumTitle" hidden>
     <a href="#" id="backToSearch">返回搜索结果</a>
     <h2 id="albumTitle" tabindex="-1">专辑详情</h2>
-    <p id="albumNote" role="status"></p>
+    <p id="albumNote"></p>
     <button id="refreshAlbum" type="button">刷新目录</button>
   </section>
   <div id="batchBar" class="batch-bar" hidden>
@@ -164,9 +149,13 @@
   </div>
   <div id="loadMoreArea" hidden>
     <button id="loadMore" type="button">加载更多</button>
-    <p id="loadMoreNote">加载下一页结果。</p>
   </div>
 </main>
+
+<div id="trackMenu" role="menu" aria-label="更多操作" hidden>
+  <button id="queueAdd" type="button" role="menuitem" tabindex="-1">加入播放队列</button>
+  <a id="trackDownload" role="menuitem" tabindex="-1" download>下载</a>
+</div>
 
 <!-- Lyrics panel -->
 <aside class="lyrics-panel" id="lyricsPanel" aria-label="歌词" hidden>
@@ -177,6 +166,17 @@
   <div class="lyrics-scroll" id="lyricsScroll"></div>
 </aside>
 
+<dialog id="queueDialog" aria-labelledby="queueTitle">
+  <header>
+    <h2 id="queueTitle">播放队列</h2>
+    <button type="button" id="queueClear">清空队列</button>
+    <button type="button" id="queueClose" autofocus>关闭</button>
+  </header>
+  <p id="queueEmpty">队列为空。可在搜索结果或专辑目录中播放或添加歌曲和单集。</p>
+  <ol id="queueList"></ol>
+  <p id="queueMessage" class="sr-only" role="status"></p>
+</dialog>
+
 <!-- Now playing bar -->
 <section class="player" id="player" data-empty="true" aria-label="音频播放器" tabindex="-1">
   <div class="np-meta">
@@ -184,29 +184,35 @@
     <div class="np-text">
       <div class="np-title" id="npTitle">未在播放</div>
       <div class="np-artist" id="npArtist">选择一首歌开始</div>
-      <div id="playbackStatus" role="status" aria-atomic="true"></div>
+      <div id="playbackStatus"></div>
+      <span id="playbackError" class="sr-only" role="status" aria-atomic="true"></span>
     </div>
-    <button class="np-lyric-btn" id="lyricsToggle" title="歌词" aria-label="显示歌词" aria-expanded="false" aria-controls="lyricsPanel" disabled>词</button>
+    <button class="np-action" id="lyricsToggle" title="歌词" aria-label="显示歌词" aria-expanded="false" aria-controls="lyricsPanel" aria-disabled="true">词</button>
+    <button class="np-action a-more" id="playerMore" type="button" title="当前曲目的更多操作" aria-label="当前曲目的更多操作"
+            aria-haspopup="menu" aria-controls="trackMenu" aria-expanded="false" aria-disabled="true">…</button>
   </div>
 
   <div class="np-center">
     <div class="transport">
-      <button id="prevBtn" class="t-btn" aria-label="上一首"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M7 5v14M19 5L9 12l10 7z" fill="currentColor"/></svg></button>
-      <button id="playBtn" aria-keyshortcuts="P" class="t-btn play" aria-label="播放/暂停">
+      <button id="prevBtn" class="t-btn" aria-label="上一首" title="上一首（Ctrl+←）" aria-keyshortcuts="Control+ArrowLeft"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M7 5v14M19 5L9 12l10 7z" fill="currentColor"/></svg></button>
+      <button id="playBtn" class="t-btn play" aria-label="播放/暂停" title="播放或暂停（P 或空格）" aria-keyshortcuts="P Space">
         <svg class="ic-play" viewBox="0 0 24 24" width="22" height="22"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>
         <svg class="ic-pause" viewBox="0 0 24 24" width="22" height="22" hidden><path d="M7 5h4v14H7zM13 5h4v14h-4z" fill="currentColor"/></svg>
       </button>
-      <button id="nextBtn" class="t-btn" aria-label="下一首"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M17 5v14M5 5l10 7L5 19z" fill="currentColor"/></svg></button>
+      <button id="nextBtn" class="t-btn" aria-label="下一首" title="下一首（Ctrl+→）" aria-keyshortcuts="Control+ArrowRight"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M17 5v14M5 5l10 7L5 19z" fill="currentColor"/></svg></button>
       <label class="sr-only" for="playMode">播放模式</label>
       <select id="playMode">
         <option value="sequence">顺序播放</option>
         <option value="one">单曲循环</option>
         <option value="all" selected>全部循环</option>
       </select>
+      <button id="queueOpen" type="button" aria-haspopup="dialog" aria-controls="queueDialog"
+              title="打开播放队列（Q）" aria-keyshortcuts="Q">播放队列</button>
     </div>
     <div class="seek">
       <span class="time" id="curTime">0:00</span>
-      <input class="seek-track" id="seekTrack" type="range" min="0" max="0" step="1" value="0" aria-label="播放进度" aria-valuetext="0:00" disabled>
+      <input class="seek-track" id="seekTrack" type="range" min="0" max="0" step="1" value="0" aria-label="播放进度" aria-valuetext="0:00"
+             title="播放进度（← 快退 5 秒，→ 快进 5 秒。滑块聚焦时每次调整 1 秒）" aria-keyshortcuts="ArrowLeft ArrowRight" aria-disabled="true">
       <span class="time" id="durTime">0:00</span>
     </div>
   </div>
@@ -216,7 +222,8 @@
     <canvas class="viz" id="viz" width="220" height="44" aria-hidden="true"></canvas>
     <div class="vol">
       <svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 9v6h4l5 5V4L8 9H4z" fill="currentColor"/></svg>
-      <input class="vol-track" id="volTrack" type="range" min="0" max="100" step="5" value="100" aria-label="音量" aria-valuetext="100%">
+      <input class="vol-track" id="volTrack" type="range" min="0" max="100" step="5" value="100" aria-label="音量" aria-valuetext="100%"
+             title="音量（Ctrl+↑ 增加 5%，Ctrl+↓ 减少 5%）" aria-keyshortcuts="Control+ArrowUp Control+ArrowDown">
     </div>
   </div>
 </section>
